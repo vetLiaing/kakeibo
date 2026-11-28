@@ -628,41 +628,56 @@ function shrinkImage(file, max = 1600, q = 0.82) {
     img.src = url;
   });
 }
-// Small grayscale copy for the Drive backup: about 100 KB, still readable.
-function backupImage(file, maxBytes = 100 * 1024) {
-  return new Promise((res, rej) => {
-    const url = URL.createObjectURL(file); const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      let side = 1400; let out = null;
-      for (let round = 0; round < 4 && !out; round++, side = Math.round(side * 0.8)) {
-        const s = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
-        const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
-        const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height);
-        const d = g.getImageData(0, 0, c.width, c.height); const p = d.data;
-        for (let i = 0; i < p.length; i += 4) { // grayscale + whiten the paper a little
-          let v = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
-          v = (v - 25) * 1.2; v = v < 0 ? 0 : v > 255 ? 255 : v; p[i] = p[i + 1] = p[i + 2] = v;
-        }
-        g.putImageData(d, 0, 0);
-        for (const q of [0.72, 0.62, 0.52, 0.44, 0.36]) {
-          const b64 = c.toDataURL('image/jpeg', q).split(',')[1];
-          if (b64.length * 3 / 4 <= maxBytes || (round === 3 && q === 0.36)) { out = b64; break; }
-        }
-      }
-      res(out);
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('無法讀取照片')); };
-    img.src = url;
+// Small grayscale copy for the Drive backup (~100 KB per photo, max 200 KB). Several photos of one
+// long receipt are stacked top-to-bottom into a single image.
+function loadImg(file) { return new Promise((res, rej) => { const url = URL.createObjectURL(file); const img = new Image(); img.onload = () => { URL.revokeObjectURL(url); res(img); }; img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('無法讀取照片')); }; img.src = url; }); }
+async function backupImage(files) {
+  const imgs = []; for (const f of [].concat(files)) imgs.push(await loadImg(f));
+  const maxBytes = Math.min(200, 100 * imgs.length) * 1024;
+  let width = imgs.length > 1 ? 900 : 0; let out = null;
+  for (let round = 0; round < 5 && !out; round++) {
+    const c = document.createElement('canvas'); const g = c.getContext('2d');
+    if (imgs.length === 1) { const im = imgs[0]; const side = 1400 * Math.pow(0.8, round); const s = Math.min(1, side / Math.max(im.naturalWidth, im.naturalHeight)); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s); g.drawImage(im, 0, 0, c.width, c.height); }
+    else {
+      const w = Math.round(width * Math.pow(0.82, round)); const hs = imgs.map(im => Math.round(im.naturalHeight * w / im.naturalWidth));
+      c.width = w; c.height = Math.min(16000, hs.reduce((x, y) => x + y, 0)); let y = 0;
+      imgs.forEach((im, k) => { g.drawImage(im, 0, y, w, hs[k]); y += hs[k]; });
+    }
+    const d = g.getImageData(0, 0, c.width, c.height); const p = d.data;
+    for (let k = 0; k < p.length; k += 4) { let v = 0.299 * p[k] + 0.587 * p[k + 1] + 0.114 * p[k + 2]; v = (v - 25) * 1.2; v = v < 0 ? 0 : v > 255 ? 255 : v; p[k] = p[k + 1] = p[k + 2] = v; }
+    g.putImageData(d, 0, 0);
+    for (const q of [0.72, 0.62, 0.52, 0.44, 0.36]) { const b64 = c.toDataURL('image/jpeg', q).split(',')[1]; if (b64.length * 3 / 4 <= maxBytes || (round === 4 && q === 0.36)) { out = b64; break; } }
+  }
+  return out;
+}
+
+// Capture session: one receipt can be several photos (long receipts are shot in parts, top to bottom).
+const CAP = { files: [] };
+function captureReceipt(fileList) {
+  const fs = [...(fileList || [])].filter(Boolean); if (!fs.length) return;
+  CAP.files.push(...fs); captureSheet();
+}
+function captureSheet() {
+  const n = CAP.files.length;
+  modal(`<h2>收據照片（${n} 張）</h2>
+   <div style="display:flex;gap:8px;overflow-x:auto">${CAP.files.map((f, k) => `<div style="flex:none;text-align:center;font-size:12px;color:var(--mute)"><img data-th="${k}" alt="" style="width:72px;height:96px;object-fit:cover;border-radius:6px;border:1px solid var(--line);display:block">第 ${k + 1} 段</div>`).join('')}</div>
+   <p class="note">收據太長時，從上往下分段拍，段落之間稍微重疊沒關係。</p>
+   <label class="btn" style="text-align:center;cursor:pointer">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z').replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}再拍下一段<input type="file" accept="image/*" capture="environment" id="capMore" hidden></label>
+   <label class="btn ghost" style="text-align:center;cursor:pointer">從相簿加入（可多選）<input type="file" accept="image/*" multiple id="capLib" hidden></label>
+   <div class="toolbar" style="justify-content:space-between;margin:0"><button class="btn ghost" id="capCancel">取消</button><button class="btn pri" id="capDone">完成，開始辨識</button></div>`, b => {
+    b.querySelectorAll('[data-th]').forEach(im => { const u = URL.createObjectURL(CAP.files[+im.dataset.th]); im.onload = () => URL.revokeObjectURL(u); im.src = u; });
+    b.querySelector('#capMore').onchange = e => { const f = [...e.target.files]; e.target.value = ''; captureReceipt(f); };
+    b.querySelector('#capLib').onchange = e => { const f = [...e.target.files]; e.target.value = ''; captureReceipt(f); };
+    b.querySelector('#capCancel').onclick = () => { CAP.files = []; closeModal(); };
+    b.querySelector('#capDone').onclick = () => { const files = CAP.files; CAP.files = []; closeModal(); queueReceipt(files); };
   });
 }
-async function captureReceipt(file) {
-  if (!file) return;
+async function queueReceipt(files) {
   try {
     toast('處理照片…');
-    const b64 = await shrinkImage(file);
-    const thumb = await backupImage(file).catch(() => null);
-    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, thumb, payer: S.draft.p, status: 'pending', err: '' };
+    const b64s = []; for (const f of files) b64s.push(await shrinkImage(f, files.length > 1 ? 1800 : 1600));
+    const thumb = await backupImage(files).catch(() => null);
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64: b64s[0], b64s, thumb, payer: S.draft.p, status: 'pending', err: '' };
     await rqPut(it); await rqRefresh();
     if (!SY.url || !SY.token) toast('收據已暫存。到「設定 → 同步」設定後才能辨識');
     else if (!navigator.onLine) toast('收據已暫存，連上網路後自動辨識');
@@ -680,7 +695,7 @@ async function processReceipts() {
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
       if (!navigator.onLine) break;
       try {
-        const res = await apiLong({ op: 'receipt', img: it.b64, thumb: it.thumb || '', mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
+        const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
         addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
@@ -795,7 +810,7 @@ function viewAdd(v) {
     render();
   };
   $('#saveTx').onclick = save;
-  $('#camIn').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; captureReceipt(f); };
+  $('#camIn').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); };
   bindReceiptPanel(v);
 }
 let addKeyHandler = null;
