@@ -607,12 +607,41 @@ function shrinkImage(file, max = 1600, q = 0.82) {
     img.src = url;
   });
 }
+// Small grayscale copy for the Drive backup: about 100 KB, still readable.
+function backupImage(file, maxBytes = 100 * 1024) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let side = 1400; let out = null;
+      for (let round = 0; round < 4 && !out; round++, side = Math.round(side * 0.8)) {
+        const s = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height);
+        const d = g.getImageData(0, 0, c.width, c.height); const p = d.data;
+        for (let i = 0; i < p.length; i += 4) { // grayscale + whiten the paper a little
+          let v = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+          v = (v - 25) * 1.2; v = v < 0 ? 0 : v > 255 ? 255 : v; p[i] = p[i + 1] = p[i + 2] = v;
+        }
+        g.putImageData(d, 0, 0);
+        for (const q of [0.72, 0.62, 0.52, 0.44, 0.36]) {
+          const b64 = c.toDataURL('image/jpeg', q).split(',')[1];
+          if (b64.length * 3 / 4 <= maxBytes || (round === 3 && q === 0.36)) { out = b64; break; }
+        }
+      }
+      res(out);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('無法讀取照片')); };
+    img.src = url;
+  });
+}
 async function captureReceipt(file) {
   if (!file) return;
   try {
     toast('處理照片…');
     const b64 = await shrinkImage(file);
-    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, payer: S.draft.p, status: 'pending', err: '' };
+    const thumb = await backupImage(file).catch(() => null);
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, thumb, payer: S.draft.p, status: 'pending', err: '' };
     await rqPut(it); await rqRefresh();
     if (!SY.url || !SY.token) toast('收據已暫存。到「設定 → 同步」設定後才能辨識');
     else if (!navigator.onLine) toast('收據已暫存，連上網路後自動辨識');
@@ -630,7 +659,7 @@ async function processReceipts() {
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
       if (!navigator.onLine) break;
       try {
-        const res = await apiLong({ op: 'receipt', img: it.b64, mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
+        const res = await apiLong({ op: 'receipt', img: it.b64, thumb: it.thumb || '', mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
         addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
