@@ -106,6 +106,7 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
 .amount{display:flex;align-items:baseline;justify-content:flex-end;gap:6px;border-bottom:2px solid var(--ink);padding:6px 4px}
 .amount .yen{font:500 22px var(--serif);color:var(--mute)}
 .amount .val{font:600 clamp(40px,12vw,56px)/1.05 var(--serif);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-align:right}
+.cam{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:10px;padding:6px 10px;min-height:44px;cursor:pointer;font-size:13px;color:var(--ink);align-self:center;margin-right:8px;white-space:nowrap}.cam svg{width:22px;height:22px}.cam:active{background:var(--panel)}
 .amount .expr{font-size:13px;color:var(--mute);margin-right:auto;align-self:center}
 .cats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .cats button{border:1px solid var(--line);background:var(--bg);border-radius:10px;min-height:48px;font-weight:500;display:flex;align-items:center;justify-content:center;gap:6px;padding:4px}
@@ -289,7 +290,16 @@ const nextMk = mk => { let [y, m] = mk.split('-').map(Number); m++; if (m > 12) 
 const prevMk = mk => { let [y, m] = mk.split('-').map(Number); m--; if (m < 1) { m = 12; y--; } return `${y}-${pad(m)}`; };
 const isPhone = () => matchMedia('(max-width:820px)').matches;
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
-const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
+const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { STORE.ok = false; return false; } } };
+const STORE = (() => { const r = { ok: true, file: location.protocol === 'file:', standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, persisted: null };
+  try { const k = 'kk.test'; localStorage.setItem(k, '1'); r.ok = localStorage.getItem(k) === '1'; localStorage.removeItem(k); } catch { r.ok = false; }
+  try { navigator.storage?.persisted?.().then(p => { r.persisted = p; }); } catch { }
+  return r; })();
+function storageBanner() {
+  if (!STORE.ok) return `<div class="banner"><b>這個視窗無法保存資料。</b>可能是 Safari 無痕視窗、App 內預覽，或瀏覽器封鎖了網站資料。關掉後輸入的內容都會消失。請用一般 Safari 視窗開啟 GitHub Pages 網址（https://你的帳號.github.io/kakeibo/）。</div>`;
+  if (STORE.file) return `<div class="banner"><b>你是直接開啟 index.html 檔案。</b>這樣無法離線使用，Safari 也可能在重開後清掉資料。請改用 GitHub Pages 網址開啟，再「加入 Dock」/「加入主畫面」。</div>`;
+  return '';
+}
 
 const CAT_COLOR = { '飲食': 'var(--c1)', '生活用品': 'var(--c2)', '交通': 'var(--c3)', '育樂': 'var(--c4)', '其他': 'var(--c5)', '預算外': 'var(--c6)', '報帳': 'var(--c7)', '固定支出': 'var(--c8)' };
 const catColor = c => CAT_COLOR[c] || 'var(--c5)';
@@ -386,6 +396,7 @@ async function syncNow(round = 0) {
     if (changed) { recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
     updSync();
     if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
+    if (!SY.err && typeof processReceipts === 'function') processReceipts();
   }
 }
 function connect() {
@@ -519,9 +530,10 @@ function render() {
   navHTML(); monthPicker();
   const v = $('#view');
   if (!S.loaded) { v.innerHTML = '<p class="mute">載入中…</p>'; return; }
-  if (!monthKeys().length && S.view !== 'settings') { v.innerHTML = importView(); bindImport(); return; }
+  if (!monthKeys().length && S.view !== 'settings') { v.innerHTML = storageBanner() + importView(); bindImport(); return; }
+  const banner = storageBanner();
   const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, month: viewMonth, split: viewSplit, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
-  v.innerHTML = ''; fn(v);
+  v.innerHTML = ''; fn(v); if (banner) v.insertAdjacentHTML('afterbegin', banner);
 }
 let softT;
 function softRender() { // remote change: avoid clobbering focused input
@@ -567,6 +579,98 @@ function bindImport() {
   $('#startEmpty').onclick = () => { S.meta.settings = clone(DEFAULT_SETTINGS); persist('x', 'settings'); ensureMonth(mkOf(todayStr())); touchMonth(mkOf(todayStr())); render(); };
 }
 
+// ================= receipt photos (camera → Apps Script → Gemini → new expense) =================
+const RQ = { items: [], busy: false, db: null };
+function rqOpen() {
+  if (RQ.db) return Promise.resolve(RQ.db);
+  return new Promise((res, rej) => {
+    let r; try { r = indexedDB.open('kk-receipts', 1); } catch (e) { rej(e); return; }
+    r.onupgradeneeded = () => r.result.createObjectStore('q', { keyPath: 'id' });
+    r.onsuccess = () => { RQ.db = r.result; res(RQ.db); }; r.onerror = () => rej(r.error);
+  });
+}
+async function rqAll() { const db = await rqOpen(); return new Promise((res, rej) => { const t = db.transaction('q').objectStore('q').getAll(); t.onsuccess = () => res(t.result.sort((a, b) => a.created - b.created)); t.onerror = () => rej(t.error); }); }
+async function rqPut(it) { const db = await rqOpen(); return new Promise((res, rej) => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').put(it); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+async function rqDel(id) { const db = await rqOpen(); return new Promise((res, rej) => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').delete(id); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+async function rqRefresh() { try { RQ.items = await rqAll(); } catch { RQ.items = []; } }
+
+function shrinkImage(file, max = 1600, q = 0.82) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', q).split(',')[1]);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('無法讀取照片')); };
+    img.src = url;
+  });
+}
+async function captureReceipt(file) {
+  if (!file) return;
+  try {
+    toast('處理照片…');
+    const b64 = await shrinkImage(file);
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, payer: S.draft.p, status: 'pending', err: '' };
+    await rqPut(it); await rqRefresh();
+    if (!SY.url || !SY.token) toast('收據已暫存。到「設定 → 同步」設定後才能辨識');
+    else if (!navigator.onLine) toast('收據已暫存，連上網路後自動辨識');
+    render(); processReceipts();
+  } catch (e) { toast('照片處理失敗：' + (e.message || e)); }
+}
+const driveUrl = id => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+const receiptLink = t => t.r ? `<a href="${driveUrl(t.r)}" target="_blank" rel="noopener" class="icon" style="display:inline-grid;place-items:center;text-decoration:none" aria-label="查看收據" title="查看收據">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z').replace('<svg', '<svg width="16" height="16"')}</a>` : '';
+
+async function processReceipts() {
+  if (RQ.busy || !SY.url || !SY.token || !navigator.onLine) return;
+  RQ.busy = true;
+  try {
+    await rqRefresh();
+    for (const it of RQ.items.filter(x => x.status === 'pending')) {
+      if (!navigator.onLine) break;
+      try {
+        const res = await apiLong({ op: 'receipt', img: it.b64, mime: 'image/jpeg', cats: settings().lifeCats, today: it.d });
+        addFromReceipt(it, res);
+        await rqDel(it.id);
+      } catch (e) {
+        it.status = 'error'; it.err = String(e.message || e); await rqPut(it);
+        toast('收據辨識失敗：' + it.err);
+      }
+    }
+  } finally { RQ.busy = false; await rqRefresh(); softRender(); }
+}
+async function apiLong(body) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 90000);
+  try {
+    const r = await fetch(SY.url, { method: 'POST', body: JSON.stringify({ token: SY.token, ...body }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl.signal });
+    const j = await r.json(); if (!j.ok) throw new Error(j.error || '伺服器錯誤'); return j;
+  } catch (e) { if (e.name === 'AbortError') throw new Error('逾時'); throw e; } finally { clearTimeout(t); }
+}
+function addFromReceipt(it, res) {
+  const a = Math.round((+res.amount || 0) * 100) / 100;
+  if (!a) throw new Error('看不出金額');
+  let d = /^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : it.d;
+  const diff = (ENGINE.pdate(d) - ENGINE.pdate(it.d)) / 864e5; if (diff > 1 || diff < -60) d = it.d; // implausible date → day of photo
+  const cats = settings().lifeCats; const c = cats.includes(res.category) ? res.category : (cats.includes('其他') ? '其他' : cats[0]);
+  const cur = (res.currency || 'JPY').toUpperCase();
+  let n = (res.store || '').trim(); if (cur !== 'JPY') n = `${n} ${cur} ${a}`.trim();
+  if (res.items && res.items.length && n.length < 24) n = (n ? n + '：' : '') + res.items.slice(0, 3).join('、');
+  const t = { id: uid(), d, c, a, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+  const mk = mkOf(d); const m = ensureMonth(mk); m.tx.push(t); touchMonth(mk);
+  toast(`已記 ${c} ${yen(a)}${res.store ? '（' + res.store + '）' : ''}${cur !== 'JPY' ? ' 外幣請確認' : ''}`, () => editTxModal(mk, t.id), '修改');
+}
+function receiptPanel() {
+  if (!RQ.items.length) return '';
+  return `<section class="panel" style="display:grid;gap:8px"><h3 style="margin:0">收據佇列（${RQ.items.length}）</h3>
+   ${RQ.items.map(it => `<div style="display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:10px;align-items:center"><img src="data:image/jpeg;base64,${it.b64}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:6px"><span style="font-size:13px">${esc(it.d)} · ${it.status === 'error' ? `<span class="neg">${esc(it.err)}</span>` : (navigator.onLine && SY.url ? '辨識中…' : '等待連線')}</span><span>${it.status === 'error' ? `<button class="btn sm ghost" data-rq-retry="${esc(it.id)}">重試</button> ` : ''}<button class="icon" data-rq-del="${esc(it.id)}" aria-label="刪除">✕</button></span></div>`).join('')}</section>`;
+}
+function bindReceiptPanel(root) {
+  root.querySelectorAll('[data-rq-retry]').forEach(b => b.onclick = async () => { const it = RQ.items.find(x => x.id === b.dataset.rqRetry); if (it) { it.status = 'pending'; it.err = ''; await rqPut(it); await rqRefresh(); render(); processReceipts(); } });
+  root.querySelectorAll('[data-rq-del]').forEach(b => b.onclick = async () => { await rqDel(b.dataset.rqDel); await rqRefresh(); render(); });
+}
+rqRefresh().then(() => { if (RQ.items.length) softRender(); });
+
 // ================= quick add =================
 function evalExpr(s) {
   if (!s) return 0; const t = s.replace(/[^0-9.+\-]/g, ''); const m = t.match(/[+\-]?[0-9.]+/g); if (!m) return 0;
@@ -584,7 +688,7 @@ function viewAdd(v) {
   const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
   v.innerHTML = `<div class="slip">
    <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
-   <div class="amount"><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><span class="yen">¥</span><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
+   <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><span class="yen">¥</span><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
    <div class="cats" role="group" aria-label="分類">${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
    <div class="seg" role="group" aria-label="付款人">${PAYERS.map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
    <div class="chips">
@@ -597,6 +701,7 @@ function viewAdd(v) {
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
    <button class="btn pri save" id="saveTx">記一筆 ${amt ? yen(amt) : ''}</button>
    <div class="note">${D.p === 'S' ? '自付：不分攤，計入個人支出' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? ' · 報帳收到款項請輸入負數' : ''}</div>
+   ${receiptPanel()}
    <h3 style="margin-top:8px">${mLabel(S.cur)}最近</h3>
    <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
   </div>`;
@@ -626,6 +731,8 @@ function viewAdd(v) {
     render();
   };
   $('#saveTx').onclick = save;
+  $('#camIn').onchange = e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; captureReceipt(f); };
+  bindReceiptPanel(v);
 }
 let addKeyHandler = null;
 addEventListener('keydown', e => addKeyHandler && addKeyHandler(e));
@@ -722,10 +829,10 @@ function viewLedger(v) {
      <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
      ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}
    </div>
-   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
+   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
     : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
     ${rows.map(t => { const r = RES[t.mk]; const sh = t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
-      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:40px"><button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
     </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
   $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
@@ -760,6 +867,7 @@ function editTxModal(mk, id) {
    <label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.a)}"></label>
    <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
    <div class="seg" id="eP">${PAYERS.map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>
+   ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
     let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     b.querySelector('#eSave').onclick = () => { const a = evalExpr(b.querySelector('#eA').value); updateTx(mk, id, { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, a, n: b.querySelector('#eN').value.trim(), p }); closeModal(); render(); };
@@ -962,15 +1070,20 @@ function viewSettings(v) {
    <section class="card" style="margin-top:20px"><h2>期初餘額</h2><div class="grid g3">${f('hh', '家庭預算外')}${f('ps', '個人預算外')}${f('jr', '共同報帳未入帳')}${f('pr', '個人報帳未入帳')}${f('pu', 'Pu 應付累計')}</div></section>
    <section class="card" style="margin-top:20px"><h2>分類</h2><label class="field">生活費分類（有預算、赤字結轉；逗號分隔）<input class="inp" id="stCats" value="${esc(st.lifeCats.join(', '))}"></label><p class="note">「預算外」與「報帳」是固定的特殊分類。</p></section>
    <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
-   <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p></section>`;
+   <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
+   <p class="note">裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
   v.querySelectorAll('[data-op]').forEach(el => el.onchange = () => { o[el.dataset.op] = evalExpr(el.value); touchMeta('settings'); });
   $('#stCats').onchange = e => { const c = e.target.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean); if (c.length) { st.lifeCats = c; touchMeta('settings'); render(); } };
   $('#sSave').onclick = async () => {
     const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim();
     if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
-    SY.url = url; SY.token = tok; SY.err = ''; saveLocal(); await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
+    SY.url = url; SY.token = tok; SY.err = ''; saveLocal();
+    if (ls.get(LS_SYNC, {}).url !== url) { toast('無法在這個視窗保存設定，請看頁面上方說明'); render(); return; }
+    await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
   };
-  $('#sNow').onclick = async () => { await syncNow(); render(); };
+  const keep = () => { const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim(); if (url === SY.url && tok === SY.token) return; if (url !== SY.url) { SY.seq = 0; SY.revs = {}; } SY.url = url; SY.token = tok; saveLocal(); updSync(); };
+  $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
+  $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
   $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
