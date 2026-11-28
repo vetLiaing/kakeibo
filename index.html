@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>家計簿 Kakeibo</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="家計簿">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10191e" media="(prefers-color-scheme: dark)">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a household ledger read like a newspaper graphics desk — finding first, figures exact.
+   IDEA: the Japanese kakeibo notebook: ruled pages, a red month tab, totals in the margin.
+   PICTURE: on phone the keypad entry slip is the picture; on Mac the month's budget bars + daily pace chart.
+   COLOUR and TYPE: white page, ink #121212, kakeibo red #e3120b, slate #2e6f8e, pale panels #e3ecf0; Source Serif 4 numerals + Noto Sans TC.
+   LAYOUT: Mac = left index tabs + wide ledger; phone = entry slip with bottom tab bar. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#10191e);--ink:light-dark(#121212,#e9eef0);--mute:light-dark(#5c6870,#93a3ab);
+--line:light-dark(#d9e1e5,#24343c);--panel:light-dark(#e3ecf0,#17252c);--panel2:light-dark(#f3f7f9,#132027);
+--red:light-dark(#e3120b,#ff5a4f);--slate:light-dark(#2e6f8e,#6fb3d2);--good:light-dark(#2e6f8e,#6fb3d2);
+--c1:light-dark(#e3120b,#ff6b61);--c2:light-dark(#2e6f8e,#6fb3d2);--c3:light-dark(#b9821e,#e0b25a);--c4:light-dark(#7b5ea7,#b39ddb);
+--c5:light-dark(#6b7b84,#9fb0b8);--c6:light-dark(#0f8a73,#4fd1b5);--c7:light-dark(#9aa5ab,#5f6f77);--c8:light-dark(#3b4a52,#c5d2d8);
+--serif:"Source Serif 4",Georgia,serif;--sans:"Noto Sans TC",-apple-system,"PingFang TC","Hiragino Sans",sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--slate);outline-offset:2px}
+.num{font-family:var(--serif);font-variant-numeric:tabular-nums lining-nums;white-space:nowrap}
+.neg{color:var(--red)}.mute{color:var(--mute)}
+.app{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);padding:18px 0 18px;display:flex;flex-direction:column;gap:2px;background:var(--panel2)}
+.brand{padding:0 18px 14px;display:flex;align-items:center;gap:10px}
+.brand b{font:600 22px/1 var(--serif)}
+.tab{display:inline-block;white-space:nowrap;background:var(--red);color:#fff;font:700 12px/1 var(--sans);padding:6px 7px;border-radius:2px}
+.side button.nav{width:100%;display:flex;align-items:center;gap:10px;border:0;background:none;text-align:left;padding:10px 18px;font-size:15px;border-left:3px solid transparent;min-height:40px}
+.side button.nav[aria-current=true]{border-left-color:var(--red);background:var(--bg);font-weight:700}
+.side .foot{margin-top:auto;padding:12px 18px;font-size:12px;color:var(--mute);display:grid;gap:8px}
+.main{padding:0 0 60px}
+.topbar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:10px max(3vw,16px);padding-top:max(10px,env(safe-area-inset-top))}
+.mpick{display:flex;align-items:center;gap:4px}
+.mpick button{border:1px solid var(--line);background:var(--bg);width:36px;height:36px;border-radius:8px;font-size:18px}
+.mpick select{border:1px solid var(--line);background:var(--bg);border-radius:8px;height:36px;padding:0 8px;font:600 16px var(--sans)}
+.sync{margin-left:auto;cursor:pointer;font-size:12px;color:var(--mute);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}.dot.ok{background:#2fa36b}.dot.busy{background:var(--c3)}.dot.off{background:var(--red)}
+.view{padding:clamp(16px,2.6vw,32px) max(3vw,16px);max-width:1280px}
+h1{font:600 clamp(26px,3.2vw,38px)/1.1 var(--serif);margin:0 0 6px;text-wrap:balance}
+h2{font:600 20px/1.2 var(--serif);margin:0 0 12px}
+h3{font:700 14px/1.3 var(--sans);margin:0 0 8px}
+.lede{color:var(--mute);margin:0 0 20px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.card{border-top:2px solid var(--ink);padding:12px 0 4px}
+.panel{background:var(--panel);border-radius:10px;padding:14px 16px}
+.kpi .l{font-size:13px;color:var(--mute)}.kpi .v{font:600 clamp(24px,2.6vw,32px)/1.1 var(--serif);font-variant-numeric:tabular-nums}
+.kpi .s{font-size:13px;color:var(--mute);margin-top:2px}
+table{border-collapse:collapse;width:100%}
+th{font-weight:500;color:var(--mute);font-size:13px;text-align:left;padding:6px 8px;border-bottom:1px solid var(--ink);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.r,th.r{text-align:right}
+tr.tot td{font-weight:700;border-top:1px solid var(--ink)}
+.scroll{overflow-x:auto}
+.bars .row{display:grid;grid-template-columns:5.5em minmax(0,1fr) 7.5em;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+.track{position:relative;height:14px;background:var(--panel);border-radius:3px;overflow:hidden}
+.fill{position:absolute;inset:0 auto 0 0;border-radius:3px}
+.over{position:absolute;inset:0 0 0 auto;background:repeating-linear-gradient(45deg,var(--red) 0 4px,transparent 4px 7px);opacity:.8}
+.bars .meta{font-size:12px;color:var(--mute)}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:6px 12px;min-height:36px;white-space:nowrap}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--ink);background:var(--bg);border-radius:8px;padding:8px 14px;min-height:40px;font-weight:500}
+.btn.pri{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+.btn.sm{min-height:32px;padding:4px 10px;font-size:13px}
+.btn.ghost{border-color:var(--line)}
+.icon{border:0;background:none;width:32px;height:32px;border-radius:6px;color:var(--mute);font-size:16px}
+.icon:hover{background:var(--panel);color:var(--red)}
+input.cell,select.cell{border:1px solid transparent;background:transparent;border-radius:4px;padding:4px 6px;width:100%;font-size:14px;min-height:32px}
+input.cell:hover,select.cell:hover{border-color:var(--line)}
+input.cell:focus,select.cell:focus{border-color:var(--slate);background:var(--bg);outline:0}
+input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabular-nums}
+.field{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+.field input,.field select,.field textarea,.inp{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;font-size:16px;color:var(--ink);min-height:40px;width:100%}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.fig{position:relative;min-height:260px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig.sm{min-height:200px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--mute);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.pill{display:inline-block;font-size:12px;padding:1px 7px;border-radius:999px;background:var(--panel);white-space:nowrap}
+.pill.L{background:color-mix(in srgb,var(--slate) 18%,transparent)}.pill.P{background:color-mix(in srgb,var(--c3) 22%,transparent)}.pill.S{background:var(--panel)}
+.note{font-size:13px;color:var(--mute)}
+.banner{background:var(--panel);border-left:3px solid var(--red);padding:10px 14px;border-radius:6px;margin-bottom:16px}
+/* quick add */
+.slip{max-width:520px;margin:0 auto;display:grid;gap:10px}
+.sugg{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -4px;padding:0 4px}.sugg::-webkit-scrollbar{display:none}.sugg .chip{flex:none}
+.recent .amt{color:var(--ink)}.recent .amt.in{color:var(--slate)}
+.amount{display:flex;align-items:baseline;justify-content:flex-end;gap:6px;border-bottom:2px solid var(--ink);padding:6px 4px}
+.amount .yen{font:500 22px var(--serif);color:var(--mute)}
+.amount .val{font:600 clamp(40px,12vw,56px)/1.05 var(--serif);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-align:right}
+.amount .expr{font-size:13px;color:var(--mute);margin-right:auto;align-self:center}
+.cats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.cats button{border:1px solid var(--line);background:var(--bg);border-radius:10px;min-height:48px;font-weight:500;display:flex;align-items:center;justify-content:center;gap:6px;padding:4px}
+.cats button[aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--ink);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:var(--bg);min-height:44px;border-right:1px solid var(--ink);font-weight:500}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.keys button{border:0;background:var(--panel);border-radius:10px;min-height:52px;font:500 22px var(--serif)}
+.keys button.op{background:var(--panel2);border:1px solid var(--line)}
+.keys button:active{filter:brightness(.92)}
+.save{min-height:56px;font-size:18px;border-radius:12px}
+.status{display:flex;gap:10px;justify-content:space-between;font-size:13px;color:var(--mute);flex-wrap:wrap}
+.status b{color:var(--ink);font-family:var(--serif);font-size:15px}
+.recent li{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.recent{list-style:none;margin:0;padding:0}
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:10px;display:none;gap:12px;align-items:center;z-index:40;max-width:92vw}
+.toast.on{display:flex}.toast span{white-space:nowrap}.toast button{white-space:nowrap;background:none;border:0;color:var(--bg);text-decoration:underline;font-weight:700}
+.modal{position:fixed;inset:0;background:rgb(0 0 0/.4);display:none;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal.on{display:flex}.modal .box{background:var(--bg);border-radius:12px;padding:18px;max-width:560px;width:100%;max-height:86vh;overflow:auto;display:grid;gap:12px}
+.bottom{display:none}
+.hide-m{}
+@media(max-width:1000px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:820px){
+ .app{grid-template-columns:minmax(0,1fr)}
+ .side{display:none}
+ .bottom{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+ .bottom button{border:0;background:none;min-height:56px;font-size:12px;display:grid;place-items:center;gap:0;color:var(--mute);padding:6px 0}
+ .bottom button svg{width:22px;height:22px}
+ .bottom button[aria-current=true]{color:var(--red);font-weight:700}
+ .main{padding-bottom:90px}
+ .g2,.g3{grid-template-columns:minmax(0,1fr)}
+ .hide-m{display:none}
+ .topbar .brand-m{display:flex}
+}
+@media(min-width:821px){.brand-m{display:none!important}}
+.brand-m{align-items:center;gap:8px;font:600 18px var(--serif)}
+@media(max-width:600px){
+ table{font-size:13px}
+ .view:has(.slip){padding-top:10px}
+ .slip{gap:8px}.amount{padding:2px 4px}.amount .val{font-size:44px}
+ .cats button{min-height:40px;font-size:14px;gap:4px}.cats .sw{display:none}
+ .seg button{min-height:40px}.keys button{min-height:46px;font-size:20px}.save{min-height:50px}
+ .slip .chip{min-height:34px;padding:4px 11px}
+ .stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:8px 0;border-bottom:1px solid var(--line)}
+ .stack td{border:0;padding:2px 0}
+ .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .bars .row{grid-template-columns:5.2em minmax(0,1fr) 6.5em}.bars .row>span:first-child{white-space:nowrap;font-size:14px}
+}
+@media(prefers-reduced-motion:no-preference){.fill{transition:width .4s ease}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-label="主選單">
+    <div class="brand"><span class="tab">家計</span><b>家計簿</b></div>
+    <div id="sidenav"></div>
+    <div class="foot">
+      <span id="footInfo">Liang · Pu 共同帳</span>
+    </div>
+  </aside>
+  <div class="main">
+    <div class="topbar">
+      <span class="brand-m"><span class="tab">家計</span></span>
+      <div class="mpick">
+        <button id="mPrev" aria-label="上個月">‹</button>
+        <select id="mSel" aria-label="月份"></select>
+        <button id="mNext" aria-label="下個月">›</button>
+      </div>
+      <span class="sync" id="sync"><span class="dot" id="syncDot"></span><span id="syncTxt">連線中…</span></span>
+    </div>
+    <main class="view" id="view"></main>
+  </div>
+</div>
+<nav class="bottom" id="bottomnav" aria-label="主選單"></nav>
+<div class="toast" id="toast" role="status"><span id="toastTxt"></span><button id="toastBtn" hidden>復原</button></div>
+<div class="modal" id="modal" role="dialog" aria-modal="true"><div class="box" id="modalBox"></div></div>
+<script>
+// ==== compute engine (mirrors 2026.numbers formulas) ====
+const ENGINE = (() => {
+  const sum = (a, f) => a.reduce((s, x) => s + (f ? f(x) : x), 0);
+  const eom = mk => { const [y, m] = mk.split('-').map(Number); return new Date(y, m, 0); };
+  const ymd = d => d.toISOString().slice(0, 10);
+  const pdate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addMonths = (s, n) => { const d = pdate(s); return new Date(d.getFullYear(), d.getMonth() + n, 0); }; // EOMONTH(d, n-1)
+  function assetMonthly(a, infl) {
+    const yrs = Math.floor(a.m / 12); const f = Math.pow(1 + infl, yrs);
+    return a.a / a.m * f;
+  }
+  function activeAt(start, months, mEnd) { // purchase < monthEnd && due >= monthEnd
+    if (!start) return false; const s = pdate(start); const due = addMonths(start, months);
+    return s < mEnd && due >= mEnd;
+  }
+  function compute(months, settings, assetsDoc, today = new Date()) {
+    const keys = Object.keys(months).sort();
+    const op = settings.opening || {}; const cats = settings.lifeCats;
+    const infl = assetsDoc?.inflation ?? 0.03;
+    const out = {}; let prev = null; let ytd = 0;
+    for (const mk of keys) {
+      const m = months[mk]; const tx = m.tx || [];
+      const incL = +m.incL || 0, incP = +m.incP || 0;
+      const sL = incL + incP ? incL / (incL + incP) : 0.5, sP = 1 - sL;
+      const shared = t => t.p !== 'S';
+      const cat = {};
+      for (const c of cats) {
+        const budget = +(m.cats?.[c]) || 0;
+        const spent = sum(tx.filter(t => t.c === c && shared(t)), t => t.a);
+        const deficit = prev ? Math.min(prev.cat[c]?.remain ?? 0, 0) : 0;
+        cat[c] = { budget, spent, deficit, remain: budget - spent + deficit };
+      }
+      const lifeSpent = sum(cats, c => cat[c].spent), lifeBudget = sum(cats, c => cat[c].budget);
+      const lifeRemain = sum(cats, c => cat[c].remain), lifeDeficit = sum(cats, c => cat[c].deficit);
+      const fixedTotal = sum(m.fixed || [], f => +f.a || 0);
+      const hhSpent = sum(tx.filter(t => t.c === '預算外' && shared(t)), t => t.a);
+      const psSpent = sum(tx.filter(t => t.c === '預算外' && t.p === 'S'), t => t.a);
+      const jrChange = sum(tx.filter(t => t.c === '報帳' && shared(t)), t => t.a);
+      const prChange = sum(tx.filter(t => t.c === '報帳' && t.p === 'S'), t => t.a);
+      const hhPrev = prev ? prev.hhBal : (op.hh || 0), psPrev = prev ? prev.psBal : (op.ps || 0);
+      const jrPrev = prev ? prev.jrBal : (op.jr || 0), prPrev = prev ? prev.prBal : (op.pr || 0);
+      const puPrev = prev ? prev.puCum : (op.pu || 0);
+      const hhBal = hhPrev + (+m.hhAllot || 0) - hhSpent, psBal = psPrev + (+m.psAllot || 0) - psSpent;
+      const jrBal = jrPrev + jrChange, prBal = prPrev + prChange;
+      const paidL = sum(tx.filter(t => t.p === 'L'), t => t.a), paidP = sum(tx.filter(t => t.p === 'P'), t => t.a);
+      const lifeShareP = (paidL + paidP) * sP - paidP;
+      const fxL = sum((m.fixed || []).filter(f => (f.p || 'L') === 'L'), f => +f.a || 0);
+      const fxP = sum((m.fixed || []).filter(f => f.p === 'P'), f => +f.a || 0);
+      const fixedShareP = (fxL + fxP) * sP - fxP;
+      const advSum = sum(m.advances || [], a => +a.a || 0);
+      const puMonth = lifeShareP + fixedShareP;
+      const puCum = puPrev + puMonth - (+m.repay || 0) + advSum;
+      const mEnd = eom(mk), mStart = pdate(mk + '-01');
+      const instRepay = sum((assetsDoc?.inst || []).filter(x => activeAt(x.d, x.m, mEnd)), x => Math.ceil(x.a / x.m));
+      const dep = own => sum((assetsDoc?.assets || []).filter(a => (a.owner || '個人') === own && activeAt(a.d, a.m, mEnd)), a => assetMonthly(a, infl));
+      const depPS = dep('個人'), depHH = dep('家庭');
+      const deduct = instRepay + depHH + fixedTotal + (+m.hhAllot || 0);
+      const disposable = (+m.budgetTotal || 0) - deduct;
+      const hhTotal = lifeSpent + (+m.hhAllot || 0) + fixedTotal;
+      const surplus = (+m.budgetTotal || 0) - hhTotal;
+      const dim = mEnd.getDate();
+      const ref = today <= mEnd ? today : mEnd;
+      const days = Math.max(1, Math.min(dim, Math.floor((ref - mStart) / 864e5) + 1));
+      const food = cat['飲食'] || { spent: 0, budget: 0, deficit: 0 };
+      const avgFood = food.spent / days, foodDaily = (food.budget + food.deficit) / dim;
+      const foodOver = (avgFood - foodDaily) * days;
+      const selfPaid = sum(tx.filter(t => t.p === 'S' && t.c !== '預算外' && t.c !== '報帳'), t => t.a);
+      const sharedCost = sL * (lifeSpent + fixedTotal);
+      const pFixed = sum(m.personalFixed || [], f => +f.a || 0);
+      const inBudget = sharedCost + selfPaid + pFixed;
+      const incomeMinus = incL - inBudget;
+      const hhAllotShare = (+m.hhAllot || 0) * sL;
+      const balance = incomeMinus - depPS - depHH * sL - hhAllotShare - (+m.psAllot || 0);
+      ytd += balance;
+      const byCat = {}; for (const t of tx) byCat[t.c] = (byCat[t.c] || 0) + t.a;
+      const r = { mk, sL, sP, cat, lifeSpent, lifeBudget, lifeRemain, lifeDeficit, fixedTotal, hhSpent, psSpent, hhPrev, hhBal, psPrev, psBal,
+        jrPrev, jrChange, jrBal, prPrev, prChange, prBal, paidL, paidP, lifeShareP, fixedShareP, puMonth, advSum, puPrev, puCum,
+        instRepay, depPS, depHH, deduct, disposable, hhTotal, surplus, days, dim, avgFood, foodDaily, foodOver,
+        sharedCost, selfPaid, pFixed, inBudget, incomeMinus, hhAllotShare, balance, ytd, byCat, total: sum(tx, t => t.a) };
+      out[mk] = r; prev = r;
+    }
+    return out;
+  }
+  return { compute, assetMonthly, activeAt, addMonths, pdate, eom, sum };
+})();
+if (typeof module !== 'undefined') module.exports = ENGINE;
+{
+// ================= utilities =================
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const yen = (v, sign) => { const n = Math.round(+v || 0); const s = Math.abs(n).toLocaleString('ja-JP'); return (n < 0 ? '−' : (sign && n > 0 ? '+' : '')) + '¥' + s; };
+const yenK = v => { const n = +v || 0; const a = Math.abs(n); const s = a >= 1e6 ? (a / 1e6).toFixed(1) + 'M' : a >= 1e4 ? Math.round(a / 1e3) + 'k' : Math.round(a).toString(); return (n < 0 ? '−' : '') + s; };
+const cls = v => (+v < 0 ? 'neg' : '');
+const clone = o => JSON.parse(JSON.stringify(o));
+const uid = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const pad = n => String(n).padStart(2, '0');
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const mkOf = d => d.slice(0, 7);
+const mLabel = mk => { const [y, m] = mk.split('-'); return `${y}年${+m}月`; };
+const mShort = mk => `${+mk.split('-')[1]}月`;
+const nextMk = mk => { let [y, m] = mk.split('-').map(Number); m++; if (m > 12) { m = 1; y++; } return `${y}-${pad(m)}`; };
+const prevMk = mk => { let [y, m] = mk.split('-').map(Number); m--; if (m < 1) { m = 12; y--; } return `${y}-${pad(m)}`; };
+const isPhone = () => matchMedia('(max-width:820px)').matches;
+const WD = ['日', '一', '二', '三', '四', '五', '六'];
+const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
+
+const CAT_COLOR = { '飲食': 'var(--c1)', '生活用品': 'var(--c2)', '交通': 'var(--c3)', '育樂': 'var(--c4)', '其他': 'var(--c5)', '預算外': 'var(--c6)', '報帳': 'var(--c7)', '固定支出': 'var(--c8)' };
+const catColor = c => CAT_COLOR[c] || 'var(--c5)';
+const PAYERS = [['L', 'Liang 付'], ['P', 'Pu 付'], ['S', '自付']];
+const payerName = p => ({ L: 'Liang', P: 'Pu', S: '自付' }[p] || p);
+
+// ================= state =================
+const S = {
+  db: null, months: {}, meta: { settings: null, cash: null, assets: null, reimb: null },
+  loaded: false, cur: null, view: null, local: false,
+  ledger: { q: '', cat: '', payer: '', scope: 'month', sort: 'd', dir: -1 },
+  draft: { expr: '', c: '飲食', p: ls.get('kk.payer', 'L'), d: todayStr(), n: '' },
+};
+const DEFAULT_SETTINGS = { opening: { hh: 0, ps: 0, jr: 0, pr: 0, pu: 0 }, lifeCats: ['飲食', '生活用品', '交通', '育樂', '其他'], specialCats: ['預算外', '報帳'], names: { L: 'Liang', P: 'Pu', S: '自付' } };
+const settings = () => S.meta.settings || DEFAULT_SETTINGS;
+const allCats = () => [...settings().lifeCats, ...settings().specialCats];
+const monthKeys = () => Object.keys(S.months).sort();
+let RES = {}; // computed results
+const recompute = () => { RES = ENGINE.compute(S.months, settings(), S.meta.assets || {}, new Date()); };
+
+// ================= persistence (offline-first, local + Apps Script sync) =================
+const LS_DATA = 'kk.data', LS_SYNC = 'kk.sync';
+const SY = Object.assign({ url: '', token: '', seq: 0, last: 0, revs: {}, dirty: {}, gone: {}, err: '' }, ls.get(LS_SYNC, {}));
+let syncing = false, syncT = null;
+function setSync(state, txt) { $('#syncDot').className = 'dot ' + state; $('#syncTxt').textContent = txt; }
+function pathFor(kind, key) { return kind === 'm' ? 'months/' + key : 'meta/' + key; }
+function getDoc(p) { const [c, k] = p.split('/'); return c === 'months' ? S.months[k] : S.meta[k]; }
+function putDoc(p, data) { const [c, k] = p.split('/'); if (c === 'months') { if (data) S.months[k] = data; else delete S.months[k]; } else S.meta[k] = data || null; }
+function saveLocal() { ls.set(LS_DATA, { months: S.months, meta: S.meta }); ls.set(LS_SYNC, SY); }
+const pendingCount = () => Object.keys(SY.dirty).length + Object.keys(SY.gone).length;
+function updSync() {
+  const n = pendingCount(); const hm = SY.last ? new Date(SY.last).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : '';
+  if (!SY.url || !SY.token) setSync('off', n ? `本機 · ${n} 待同步` : '只存在本機');
+  else if (syncing) setSync('busy', '同步中…');
+  else if (!navigator.onLine) setSync('off', n ? `離線 · ${n} 待同步` : '離線');
+  else if (SY.err) setSync('off', '同步失敗');
+  else if (n) setSync('busy', `${n} 待同步`);
+  else setSync('ok', hm ? `已同步 ${hm}` : '已同步');
+}
+function persist(kind, key) { const p = pathFor(kind, key); SY.dirty[p] = Date.now(); delete SY.gone[p]; saveLocal(); updSync(); scheduleSync(1500); }
+function flush(kind, key) { persist(kind, key); }
+async function removeMonthDoc(mk) { const p = 'months/' + mk; delete SY.dirty[p]; SY.gone[p] = Date.now(); saveLocal(); updSync(); scheduleSync(800); }
+function touchMonth(mk) { recompute(); persist('m', mk); }
+function touchMeta(key) { recompute(); persist('x', key); }
+function scheduleSync(ms) { clearTimeout(syncT); syncT = setTimeout(syncNow, ms); }
+
+function mergeDoc(p, local, server) {
+  if (!server) return local; if (!local) return server;
+  if (p.startsWith('months/')) {
+    const del = new Set([...(server.del || []), ...(local.del || [])]); const map = new Map();
+    for (const t of server.tx || []) map.set(t.id, t); for (const t of local.tx || []) map.set(t.id, t);
+    return { ...server, ...local, del: [...del], tx: [...map.values()].filter(t => !del.has(t.id)) };
+  }
+  if (p === 'meta/cash') { const map = new Map(); for (const s of server.snaps || []) map.set(s.d, s); for (const s of local.snaps || []) map.set(s.d, s); return { ...server, ...local, snaps: [...map.values()].sort((a, b) => a.d < b.d ? -1 : 1) }; }
+  return local;
+}
+async function api(body) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
+  try {
+    const r = await fetch(SY.url, { method: 'POST', body: JSON.stringify({ token: SY.token, ...body }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl.signal });
+    const j = await r.json(); if (!j.ok) throw new Error(j.error || '伺服器錯誤'); return j;
+  } finally { clearTimeout(t); }
+}
+async function syncNow(round = 0) {
+  clearTimeout(syncT);
+  if (!SY.url || !SY.token || syncing || !navigator.onLine) { updSync(); return; }
+  syncing = true; updSync();
+  let again = false, changed = false;
+  try {
+    const sent = {}; const push = [];
+    for (const p of Object.keys(SY.dirty)) { const data = getDoc(p); if (data == null) { delete SY.dirty[p]; continue; } const s = JSON.stringify(data); sent[p] = s; push.push({ p, rev: SY.revs[p] || 0, data }); }
+    for (const p of Object.keys(SY.gone)) push.push({ p, rev: SY.revs[p] || 0, del: true });
+    const res = await api({ op: 'sync', since: SY.seq || 0, push });
+    for (const a of res.accepted || []) {
+      SY.revs[a.p] = a.rev;
+      if (SY.gone[a.p]) delete SY.gone[a.p];
+      else if (sent[a.p] === JSON.stringify(getDoc(a.p))) delete SY.dirty[a.p];
+    }
+    for (const c of res.conflicts || []) {
+      SY.revs[c.p] = c.rev;
+      if (SY.gone[c.p]) { delete SY.gone[c.p]; if (!c.deleted) { putDoc(c.p, c.data); changed = true; } continue; } // remote edited a doc we deleted: keep remote
+      putDoc(c.p, mergeDoc(c.p, getDoc(c.p), c.deleted ? null : c.data)); SY.dirty[c.p] = Date.now(); again = true; changed = true;
+    }
+    for (const d of res.docs || []) {
+      SY.revs[d.p] = d.rev;
+      if (SY.dirty[d.p]) { putDoc(d.p, mergeDoc(d.p, getDoc(d.p), d.deleted ? null : d.data)); again = true; }
+      else putDoc(d.p, d.deleted ? null : d.data);
+      changed = true;
+    }
+    SY.seq = res.seq; SY.last = Date.now(); SY.err = '';
+  } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
+  finally {
+    syncing = false; saveLocal();
+    if (changed) { recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
+    updSync();
+    if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
+  }
+}
+function connect() {
+  const L = ls.get(LS_DATA, null);
+  if (L) { S.months = L.months || {}; Object.assign(S.meta, L.meta || {}); }
+  S.loaded = true; boot(); updSync();
+  try { navigator.storage?.persist?.(); } catch { }
+  addEventListener('online', () => syncNow());
+  addEventListener('offline', updSync);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+  setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
+  syncNow();
+}
+$('#sync').addEventListener('click', () => { if (!SY.url) go('settings'); else syncNow(); });
+
+function ensureMonth(mk) {
+  if (S.months[mk]) return S.months[mk];
+  const keys = monthKeys().filter(k => k < mk); const base = keys.length ? S.months[keys[keys.length - 1]] : null;
+  const m = base ? { ...clone(base), tx: [], del: [], repay: 0, advances: [], retain: 0 }
+    : { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, tx: [], del: [] };
+  S.months[mk] = m; return m;
+}
+
+// ================= navigation =================
+const VIEWS = [
+  { id: 'add', t: '記帳', i: 'M12 5v14M5 12h14' },
+  { id: 'overview', t: '月總覽', i: 'M4 19V9m6 10V5m6 14v-7m4 7H2' },
+  { id: 'ledger', t: '明細', i: 'M4 6h16M4 12h16M4 18h10' },
+  { id: 'analysis', t: '年度分析', i: 'M3 17l6-6 4 4 8-8M15 7h6v6' },
+  { id: 'month', t: '預算與固定支出', i: 'M4 4h16v16H4zM4 9h16M9 4v16' },
+  { id: 'split', t: '分攤結算', i: 'M7 7h10M7 17h10M12 3v18' },
+  { id: 'funds', t: '基金與報帳', i: 'M4 7h16v12H4zM8 7V5h8v2' },
+  { id: 'assets', t: '折舊與分期', i: 'M12 3v18M5 8l7-5 7 5' },
+  { id: 'cash', t: '存款現金流', i: 'M3 12h18M6 8h12M9 4h6M6 16h12M9 20h6' },
+  { id: 'settings', t: '設定', i: 'M12 8a4 4 0 100 8 4 4 0 000-8zM2 12h3m14 0h3M12 2v3m0 14v3' },
+];
+const BOTTOM = ['add', 'overview', 'ledger', 'analysis', 'more'];
+const VALID = new Set([...VIEWS.map(v => v.id), 'more']);
+const ico = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+function navHTML() {
+  $('#sidenav').innerHTML = VIEWS.map(v => `<button class="nav" data-go="${v.id}" aria-current="${S.view === v.id}">${esc(v.t)}</button>`).join('');
+  $('#bottomnav').innerHTML = BOTTOM.map(id => {
+    const v = id === 'more' ? { t: '更多', i: 'M5 12h.01M12 12h.01M19 12h.01' } : VIEWS.find(x => x.id === id);
+    const cur = id === 'more' ? !['add', 'overview', 'ledger', 'analysis'].includes(S.view) : S.view === id;
+    return `<button data-go="${id}" aria-current="${cur}">${ico(v.i)}<span>${esc(v.t)}</span></button>`;
+  }).join('');
+}
+function go(id) { if (!VALID.has(id)) id = isPhone() ? 'add' : 'overview'; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); S.view = id; render(); window.scrollTo(0, 0); }
+document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) { e.preventDefault(); go(b.dataset.go); } });
+addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h !== S.view) go(h); });
+
+function monthPicker() {
+  const keys = monthKeys(); const t = mkOf(todayStr());
+  const opts = [...new Set([...keys, t])].sort();
+  if (!S.cur) S.cur = keys.includes(t) ? t : (keys[keys.length - 1] || t);
+  if (!opts.includes(S.cur)) opts.push(S.cur), opts.sort();
+  $('#mSel').innerHTML = opts.map(k => `<option value="${k}" ${k === S.cur ? 'selected' : ''}>${mLabel(k)}${S.months[k] ? '' : '（新）'}</option>`).join('');
+}
+$('#mSel').onchange = e => { S.cur = e.target.value; render(); };
+$('#mPrev').onclick = () => { S.cur = prevMk(S.cur); render(); };
+$('#mNext').onclick = () => { S.cur = nextMk(S.cur); render(); };
+
+// ================= toast / modal =================
+let toastT;
+function toast(msg, undo, label = '復原') {
+  $('#toastTxt').textContent = msg; const b = $('#toastBtn'); b.hidden = !undo; b.textContent = label; b.onclick = () => { undo(); $('#toast').classList.remove('on'); };
+  $('#toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('#toast').classList.remove('on'), undo ? 6000 : 3000);
+}
+function modal(html, bind) { $('#modalBox').innerHTML = html; $('#modal').classList.add('on'); bind && bind($('#modalBox')); }
+function closeModal() { $('#modal').classList.remove('on'); $('#modalBox').innerHTML = ''; }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+function ask(title, body, okText, onOk, danger) {
+  modal(`<h2>${esc(title)}</h2><p>${esc(body)}</p><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn ${danger ? 'pri' : ''}" id="askOk">${esc(okText)}</button></div>`, b => { b.querySelector('#askOk').onclick = () => { closeModal(); onOk(); }; });
+}
+
+// ================= charts =================
+let observers = [];
+function chartAt(el, draw) { const fn = () => { const W = el.clientWidth, H = el.clientHeight; if (W > 0) el.querySelector('svg').innerHTML = draw(W, H); }; const ro = new ResizeObserver(fn); ro.observe(el); observers.push(ro); fn(); }
+function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
+function axisY(W, H, P, max, min = 0) {
+  const ticks = 4; let s = '';
+  for (let i = 0; i <= ticks; i++) { const v = min + (max - min) * i / ticks; const y = H - P.b - (H - P.t - P.b) * i / ticks; s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${P.l - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--mute)">${esc(yenK(v))}</text>`; }
+  return s;
+}
+// stacked bars: labels[], series[{name,color,values}], line optional {values,color,name}
+function stackBars(el, labels, series, line) {
+  chartAt(el, (W, H) => {
+    const P = { l: 44, r: 8, t: 10, b: 24 };
+    const tot = labels.map((_, i) => series.reduce((s, x) => s + Math.max(0, x.values[i] || 0), 0));
+    const max = niceMax(Math.max(...tot, ...(line ? line.values : [0]), 1));
+    const bw = (W - P.l - P.r) / labels.length; const sy = v => (H - P.t - P.b) * v / max;
+    let s = axisY(W, H, P, max);
+    labels.forEach((lb, i) => {
+      let y = H - P.b; const x = P.l + i * bw + bw * .18, w = bw * .64;
+      for (const se of series) { const v = Math.max(0, se.values[i] || 0); const h = sy(v); if (h > 0) { y -= h; s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${se.color}"><title>${esc(lb + ' ' + se.name + ' ' + yen(v))}</title></rect>`; } }
+      if (W > 420 || i % 2 === 0) s += `<text x="${x + w / 2}" y="${H - 7}" text-anchor="middle" font-size="11" fill="var(--mute)">${esc(lb)}</text>`;
+    });
+    if (line) { const pts = line.values.map((v, i) => `${P.l + i * bw + bw / 2},${H - P.b - sy(v)}`).join(' '); s += `<polyline points="${pts}" fill="none" stroke="${line.color}" stroke-width="2" stroke-dasharray="5 4"/>`; }
+    return s;
+  });
+}
+function lineChart(el, labels, series, opt = {}) {
+  chartAt(el, (W, H) => {
+    const P = { l: 48, r: 10, t: 12, b: 24 };
+    const all = series.flatMap(s => s.values.filter(v => v != null));
+    let mx = Math.max(...all, 0), mn = Math.min(...all, 0);
+    const max = niceMax(mx), min = mn < 0 ? -niceMax(-mn) : 0;
+    const n = labels.length; const sx = i => P.l + (n === 1 ? (W - P.l - P.r) / 2 : (W - P.l - P.r) * i / (n - 1));
+    const sy = v => H - P.b - (H - P.t - P.b) * (v - min) / (max - min || 1);
+    let s = axisY(W, H, P, max, min);
+    if (min < 0) s += `<line x1="${P.l}" x2="${W - P.r}" y1="${sy(0)}" y2="${sy(0)}" stroke="var(--ink)"/>`;
+    const step = Math.ceil(n / Math.max(2, Math.floor((W - P.l) / 46)));
+    labels.forEach((lb, i) => { if (i % step === 0 || i === n - 1) s += `<text x="${sx(i)}" y="${H - 7}" text-anchor="middle" font-size="11" fill="var(--mute)">${esc(lb)}</text>`; });
+    for (const se of series) {
+      const pts = se.values.map((v, i) => v == null ? null : `${sx(i)},${sy(v)}`).filter(Boolean).join(' ');
+      s += `<polyline points="${pts}" fill="none" stroke="${se.color}" stroke-width="${se.w || 2.2}" ${se.dash ? 'stroke-dasharray="5 4"' : ''} stroke-linejoin="round"/>`;
+      if (opt.dots) se.values.forEach((v, i) => { if (v != null) s += `<circle cx="${sx(i)}" cy="${sy(v)}" r="3" fill="${se.color}"><title>${esc(labels[i] + ' ' + se.name + ' ' + yen(v))}</title></circle>`; });
+      const li = se.values.length - 1 - [...se.values].reverse().findIndex(v => v != null);
+      if (se.end && li >= 0) s += `<text x="${Math.min(sx(li) + 4, W - 60)}" y="${sy(se.values[li]) - 6}" font-size="11" fill="${se.color}" font-weight="700">${esc(yenK(se.values[li]))}</text>`;
+    }
+    return s;
+  });
+}
+const legend = items => `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join('')}</div>`;
+
+// ================= render root =================
+function render() {
+  observers.forEach(o => o.disconnect()); observers = [];
+  if (!S.view) S.view = VALID.has(location.hash.slice(1)) ? location.hash.slice(1) : (isPhone() ? 'add' : 'overview');
+  navHTML(); monthPicker();
+  const v = $('#view');
+  if (!S.loaded) { v.innerHTML = '<p class="mute">載入中…</p>'; return; }
+  if (!monthKeys().length && S.view !== 'settings') { v.innerHTML = importView(); bindImport(); return; }
+  const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, month: viewMonth, split: viewSplit, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
+  v.innerHTML = ''; fn(v);
+}
+let softT;
+function softRender() { // remote change: avoid clobbering focused input
+  clearTimeout(softT);
+  softT = setTimeout(() => { const a = document.activeElement; if (a && $('#view').contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) { softRender(); return; } render(); }, 250);
+}
+function boot() { recompute(); render(); setupSW(); }
+
+// ================= first run / import =================
+function importView() {
+  return `<h1>開始使用家計簿</h1><p class="lede">這台裝置上還沒有資料。選一種方式開始：</p>
+  <div class="grid g3" style="align-items:start">
+   <section class="panel" style="display:grid;gap:10px"><h3>已經在別台裝置用過</h3><p class="note">輸入 Apps Script 同步網址與密碼，會從雲端下載全部資料。</p>
+     <label class="field">同步網址<input class="inp" id="iUrl" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(SY.url)}"></label>
+     <label class="field">同步密碼<input class="inp" id="iTok" value="${esc(SY.token)}" autocomplete="off"></label>
+     <button class="btn pri" id="iPull">連線並下載</button><div class="note" id="iMsg"></div></section>
+   <section class="panel" style="display:grid;gap:10px"><h3>從 JSON 匯入</h3><p class="note">在舊版 Claude Artifact 的「設定 → 匯出 JSON」複製，或選擇 2026-import.json 檔案。</p>
+     <input type="file" accept=".json,application/json" id="iFile" class="inp"><textarea class="inp" id="iJson" rows="4" placeholder="或把 JSON 貼在這裡"></textarea>
+     <button class="btn" id="iImp">匯入</button></section>
+   <section class="panel" style="display:grid;gap:10px"><h3>從空白開始</h3><p class="note">建立本月，之後到「預算與固定支出」設定。</p><button class="btn ghost" id="startEmpty">空白開始</button></section>
+  </div>`;
+}
+function applyImport(d) {
+  if (!d || !d.months) throw new Error('JSON 裡沒有 months');
+  for (const k of monthKeys()) if (!d.months[k]) removeMonthDoc(k);
+  S.months = {}; for (const [k, m] of Object.entries(d.months)) { S.months[k] = { ...m, del: m.del || [] }; persist('m', k); }
+  for (const k of ['settings', 'cash', 'assets', 'reimb']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
+  recompute(); S.cur = mkOf(todayStr()) in S.months ? mkOf(todayStr()) : monthKeys().slice(-1)[0];
+  toast(`已匯入 ${monthKeys().length} 個月`); render(); syncNow();
+}
+async function readJsonInput(fileEl, textEl) {
+  if (fileEl.files && fileEl.files[0]) return JSON.parse(await fileEl.files[0].text());
+  return JSON.parse(textEl.value);
+}
+function bindImport() {
+  $('#iPull').onclick = async () => {
+    SY.url = $('#iUrl').value.trim(); SY.token = $('#iTok').value.trim(); SY.seq = 0; SY.revs = {}; saveLocal();
+    $('#iMsg').textContent = '連線中…'; await syncNow();
+    $('#iMsg') && ($('#iMsg').textContent = SY.err ? '失敗：' + SY.err : (monthKeys().length ? '' : '雲端還沒有資料，請在另一台裝置先匯入'));
+    if (monthKeys().length) render();
+  };
+  $('#iImp').onclick = async () => { try { applyImport(await readJsonInput($('#iFile'), $('#iJson'))); } catch (e) { toast('匯入失敗：' + e.message); } };
+  $('#startEmpty').onclick = () => { S.meta.settings = clone(DEFAULT_SETTINGS); persist('x', 'settings'); ensureMonth(mkOf(todayStr())); touchMonth(mkOf(todayStr())); render(); };
+}
+
+// ================= quick add =================
+function evalExpr(s) {
+  if (!s) return 0; const t = s.replace(/[^0-9.+\-]/g, ''); const m = t.match(/[+\-]?[0-9.]+/g); if (!m) return 0;
+  return Math.round(m.reduce((a, x) => a + (parseFloat(x) || 0), 0) * 100) / 100;
+}
+function noteSuggest(cat) {
+  const cnt = {}; for (const k of monthKeys().slice(-4)) for (const t of S.months[k].tx) if (t.n && t.c === cat) cnt[t.n] = (cnt[t.n] || 0) + 1;
+  return Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 8).map(x => x[0]);
+}
+function viewAdd(v) {
+  const D = S.draft; const mk = mkOf(D.d); const r = RES[mk]; const food = r?.cat['飲食'];
+  const todaySum = (S.months[mkOf(todayStr())]?.tx || []).filter(t => t.d === todayStr()).reduce((s, t) => s + t.a, 0);
+  const amt = evalExpr(D.expr);
+  const recent = (S.months[S.cur]?.tx || []).slice(-6).reverse();
+  const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
+  v.innerHTML = `<div class="slip">
+   <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
+   <div class="amount"><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><span class="yen">¥</span><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
+   <div class="cats" role="group" aria-label="分類">${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
+   <div class="seg" role="group" aria-label="付款人">${PAYERS.map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
+   <div class="chips">
+     <button class="chip" data-day="${todayStr()}" aria-pressed="${D.d === todayStr()}">今天</button>
+     <button class="chip" data-day="${yest}" aria-pressed="${D.d === yest}">昨天</button>
+     <input type="date" class="inp" id="dDate" value="${esc(D.d)}" style="width:auto;flex:1;min-height:36px">
+   </div>
+   <input class="inp" id="dNote" placeholder="備註（店名、項目…）" value="${esc(D.n)}" autocomplete="off">
+   <div class="chips sugg" id="sugg">${noteSuggest(D.c).map(n => `<button class="chip" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+   <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
+   <button class="btn pri save" id="saveTx">記一筆 ${amt ? yen(amt) : ''}</button>
+   <div class="note">${D.p === 'S' ? '自付：不分攤，計入個人支出' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? ' · 報帳收到款項請輸入負數' : ''}</div>
+   <h3 style="margin-top:8px">${mLabel(S.cur)}最近</h3>
+   <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
+  </div>`;
+  const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = '記一筆 ' + (a ? yen(a) : ''); };
+  v.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { D.c = b.dataset.cat; render(); });
+  v.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { D.p = b.dataset.pay; ls.set('kk.payer', D.p === 'S' ? 'L' : D.p); render(); });
+  v.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { D.d = b.dataset.day; render(); });
+  $('#dDate').onchange = e => { if (e.target.value) { D.d = e.target.value; render(); } };
+  $('#dNote').oninput = e => { D.n = e.target.value; };
+  v.querySelectorAll('[data-note]').forEach(b => b.onclick = () => { D.n = b.dataset.note; $('#dNote').value = D.n; });
+  const press = k => {
+    if (k === '⌫') D.expr = D.expr.slice(0, -1); else if (k === 'C') D.expr = '';
+    else if (k === '+' || k === '−' || k === '-') { const o = k === '+' ? '+' : '-'; D.expr = /[+\-]$/.test(D.expr) ? D.expr.slice(0, -1) + o : D.expr + o; }
+    else if (D.expr.replace(/^[-+]/, '').length < 24) D.expr += k;
+    upd();
+  };
+  $('#keys').onclick = e => { const b = e.target.closest('[data-k]'); if (b) press(b.dataset.k); };
+  v.onkeydown = null;
+  addKeyHandler = e => { if (S.view !== 'add' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return; if (/^[0-9.+\-]$/.test(e.key)) { press(e.key); e.preventDefault(); } else if (e.key === 'Backspace') { press('⌫'); e.preventDefault(); } else if (e.key === 'Enter') { save(); e.preventDefault(); } };
+  const save = () => {
+    const a = evalExpr(D.expr); if (!a) { toast('請輸入金額'); return; }
+    const mk2 = mkOf(D.d); const m = ensureMonth(mk2);
+    const t = { id: uid(), d: D.d, c: D.c, a, n: D.n.trim(), p: D.p };
+    m.tx.push(t); S.cur = mk2; touchMonth(mk2);
+    D.expr = ''; D.n = '';
+    toast(`已記 ${t.c} ${yen(a)}`, () => { const i = m.tx.findIndex(x => x.id === t.id); if (i >= 0) { m.tx.splice(i, 1); (m.del = m.del || []).push(t.id); touchMonth(mk2); render(); } });
+    render();
+  };
+  $('#saveTx').onclick = save;
+}
+let addKeyHandler = null;
+addEventListener('keydown', e => addKeyHandler && addKeyHandler(e));
+
+// ================= overview =================
+function viewOverview(v) {
+  const mk = S.cur; const m = S.months[mk]; const r = RES[mk];
+  if (!m || !r) { v.innerHTML = `<h1>${mLabel(mk)}</h1><p class="lede">這個月還沒有資料。</p><button class="btn pri" id="mkMonth">建立 ${mLabel(mk)}（沿用上月預算與固定支出）</button>`; $('#mkMonth').onclick = () => { ensureMonth(mk); touchMonth(mk); render(); }; return; }
+  const cats = settings().lifeCats;
+  const verdict = r.surplus >= 0 ? `盈餘 ${yen(r.surplus)}` : `超支 ${yen(-r.surplus)}`;
+  // daily cumulative
+  const dim = r.dim; const daily = Array(dim).fill(0);
+  for (const t of m.tx) if (cats.includes(t.c) && t.p !== 'S' && t.d.startsWith(mk)) daily[+t.d.slice(8) - 1] += t.a;
+  let acc = 0; const cum = daily.map(x => acc += x);
+  const offMonth = m.tx.filter(t => cats.includes(t.c) && t.p !== 'S' && !t.d.startsWith(mk)).reduce((s, t) => s + t.a, 0);
+  const isCur = mk === mkOf(todayStr()); const tday = isCur ? new Date().getDate() : dim;
+  const cumShown = cum.map((x, i) => i < tday ? x + offMonth : null);
+  const pace = cum.map((_, i) => (r.lifeBudget + r.lifeDeficit) * (i + 1) / dim);
+  v.innerHTML = `
+   <h1>${mLabel(mk)}家庭支出 ${yen(r.hhTotal)}，${verdict}</h1>
+   <p class="lede">總預算 ${yen(m.budgetTotal)} ＝ 生活費 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭預算外提撥 ${yen(m.hhAllot)}</p>
+   <div class="grid g4" style="margin-bottom:24px">
+    ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeBudget)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}`, r.lifeRemain)}
+    ${kpi('飲食 每日平均', yen(r.avgFood), `每日預算 ${yen(r.foodDaily)} · ${r.foodOver > 0 ? '透支 ' + yen(r.foodOver) : '結餘 ' + yen(-r.foodOver)}`, -r.foodOver)}
+    ${kpi('Pu 應付累計', yen(r.puCum), `本月 ${yen(r.puMonth, true)}${m.repay ? ` · 已還 ${yen(m.repay)}` : ''}`)}
+    ${kpi('個人本月收支', yen(r.balance), `年累計 ${yen(r.ytd)}`, r.balance)}
+   </div>
+   <div class="grid g2" style="align-items:start">
+    <section class="card"><h2>生活費預算</h2>
+      <div class="bars">${cats.map(c => { const x = r.cat[c]; const cap = x.budget + Math.min(0, x.deficit); const pct = cap > 0 ? Math.min(100, x.spent / cap * 100) : (x.spent > 0 ? 100 : 0); const over = x.remain < 0;
+        return `<div class="row"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</span><div><div class="track"><div class="fill" style="width:${pct}%;background:${catColor(c)}"></div>${over ? `<div class="over" style="width:${Math.min(40, cap > 0 ? -x.remain / cap * 100 : 30)}%"></div>` : ''}</div><div class="meta">${yen(x.spent)} / ${yen(x.budget)}${x.deficit ? ` · 赤字結轉 ${yen(x.deficit)}` : ''}</div></div><span class="num r ${cls(x.remain)}" style="text-align:right">${yen(x.remain)}</span></div>`; }).join('')}</div>
+    </section>
+    <section class="card"><h2>本月累計 vs 預算步調</h2>
+      <div class="fig sm" id="paceFig"><svg></svg></div>
+      ${legend([['生活費累計', 'var(--red)'], ['預算步調（含赤字結轉）', 'var(--slate)']])}
+    </section>
+   </div>
+   <div class="grid g3" style="margin-top:24px;align-items:start">
+    <section class="card"><h2>基金與報帳</h2><table><thead><tr><th></th><th class="r">上月</th><th class="r">本月</th><th class="r">餘額</th></tr></thead><tbody>
+      ${fundRow('家庭預算外', r.hhPrev, (m.hhAllot || 0) - r.hhSpent, r.hhBal)}${fundRow('個人預算外', r.psPrev, (m.psAllot || 0) - r.psSpent, r.psBal)}
+      ${fundRow('共同報帳未入帳', r.jrPrev, r.jrChange, r.jrBal)}${fundRow('個人報帳未入帳', r.prPrev, r.prChange, r.prBal)}</tbody></table>
+      <p class="note">預算外：本月提撥 − 支出；報帳：代墊為正、入帳為負。</p></section>
+    <section class="card"><h2>分攤</h2><table><tbody>
+      <tr><td>Liang 先付（共同）</td><td class="r num">${yen(r.paidL)}</td></tr><tr><td>Pu 先付（共同）</td><td class="r num">${yen(r.paidP)}</td></tr>
+      <tr><td>生活費 Pu 應補</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td></tr><tr><td>固定支出 Pu 應補</td><td class="r num">${yen(r.fixedShareP)}</td></tr>
+      <tr><td>本月償還 / 代墊</td><td class="r num">${yen(-(m.repay || 0))} / ${yen(r.advSum)}</td></tr>
+      <tr class="tot"><td>Pu 應付累計</td><td class="r num">${yen(r.puCum)}</td></tr></tbody></table>
+      <p class="note">分攤比例 Liang ${(r.sL * 100).toFixed(1)}% · Pu ${(r.sP * 100).toFixed(1)}%（依收入）</p></section>
+    <section class="card"><h2>個人收支</h2><table><tbody>
+      <tr><td>收入</td><td class="r num">${yen(m.incL)}</td></tr><tr><td>共同生活費分擔</td><td class="r num">${yen(-r.sharedCost)}</td></tr>
+      <tr><td>自付（預算內）</td><td class="r num">${yen(-r.selfPaid)}</td></tr><tr><td>個人固定支出</td><td class="r num">${yen(-r.pFixed)}</td></tr>
+      <tr><td>折舊</td><td class="r num">${yen(-(r.depPS + r.depHH * r.sL))}</td></tr><tr><td>預算外提撥（家庭份＋個人）</td><td class="r num">${yen(-(r.hhAllotShare + (m.psAllot || 0)))}</td></tr>
+      <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td></tr></tbody></table></section>
+   </div>`;
+  lineChart($('#paceFig'), cum.map((_, i) => String(i + 1)), [{ name: '預算步調', values: pace, color: 'var(--slate)', dash: true, w: 1.6 }, { name: '累計', values: cumShown, color: 'var(--red)', end: true }]);
+}
+const kpi = (l, v, s, sign) => `<div class="kpi card"><div class="l">${esc(l)}</div><div class="v ${sign != null && sign < 0 ? 'neg' : ''}">${v}</div><div class="s">${s}</div></div>`;
+const fundRow = (n, p, c, b) => `<tr><td>${esc(n)}</td><td class="r num">${yen(p)}</td><td class="r num ${cls(c)}">${yen(c, true)}</td><td class="r num ${cls(b)}"><b>${yen(b)}</b></td></tr>`;
+
+// ================= ledger =================
+function ledgerRows() {
+  const L = S.ledger; const keys = L.scope === 'year' ? monthKeys() : [S.cur];
+  let rows = []; for (const k of keys) for (const t of (S.months[k]?.tx || [])) rows.push({ ...t, mk: k });
+  if (L.cat) rows = rows.filter(t => t.c === L.cat);
+  if (L.payer) rows = rows.filter(t => t.p === L.payer);
+  if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => (t.n || '').toLowerCase().includes(q) || String(t.a).includes(q)); }
+  const k = L.sort; rows.sort((a, b) => (a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0) * L.dir || (a.id < b.id ? 1 : -1) * L.dir * -1);
+  return rows;
+}
+function findTx(mk, id) { const m = S.months[mk]; const i = m ? m.tx.findIndex(t => t.id === id) : -1; return i < 0 ? null : { m, i, t: m.tx[i] }; }
+function updateTx(mk, id, patch) {
+  const f = findTx(mk, id); if (!f) return;
+  Object.assign(f.t, patch);
+  if (patch.d && mkOf(patch.d) !== mk && /^\d{4}-\d\d-\d\d$/.test(patch.d)) { // move month
+    f.m.tx.splice(f.i, 1); (f.m.del = f.m.del || []).push(id); const nm = ensureMonth(mkOf(patch.d)); nm.tx.push(f.t); touchMonth(mk); touchMonth(mkOf(patch.d)); toast(`已移到 ${mLabel(mkOf(patch.d))}`); render(); return;
+  }
+  touchMonth(mk);
+}
+function deleteTx(mk, id) {
+  const f = findTx(mk, id); if (!f) return; const [t] = f.m.tx.splice(f.i, 1); (f.m.del = f.m.del || []).push(id); touchMonth(mk); render();
+  toast(`已刪除 ${t.n || t.c} ${yen(t.a)}`, () => { f.m.tx.splice(f.i, 0, t); f.m.del = f.m.del.filter(x => x !== id); touchMonth(mk); render(); });
+}
+function viewLedger(v) {
+  const L = S.ledger; const rows = ledgerRows(); const total = rows.reduce((s, t) => s + t.a, 0);
+  const catOpts = c => allCats().map(x => `<option ${x === c ? 'selected' : ''}>${esc(x)}</option>`).join('') + (allCats().includes(c) ? '' : `<option selected>${esc(c)}</option>`);
+  const payOpts = p => PAYERS.map(([k, t]) => `<option value="${k}" ${k === p ? 'selected' : ''}>${esc(payerName(k))}</option>`).join('');
+  const th = (k, t, r) => `<th class="${r ? 'r' : ''}"><button class="icon" style="width:auto;padding:0 4px;color:inherit" data-sort="${k}">${t}${L.sort === k ? (L.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
+  v.innerHTML = `<h1>${L.scope === 'year' ? '全年' : mLabel(S.cur)}明細</h1>
+   <p class="lede">${rows.length} 筆 · 合計 <span class="num">${yen(total)}</span>${isPhone() ? ' · 點一筆可編輯' : ' · 直接點儲存格修改，改日期到別的月份會自動搬移'}</p>
+   <div class="toolbar">
+     <div class="chips"><button class="chip" data-scope="month" aria-pressed="${L.scope === 'month'}">本月</button><button class="chip" data-scope="year" aria-pressed="${L.scope === 'year'}">全年</button></div>
+     <select class="inp" id="fCat" style="width:auto"><option value="">全部分類</option>${allCats().map(c => `<option ${L.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+     <select class="inp" id="fPay" style="width:auto"><option value="">全部付款人</option>${PAYERS.map(([k]) => `<option value="${k}" ${L.payer === k ? 'selected' : ''}>${payerName(k)}</option>`).join('')}</select>
+     <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
+     ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}
+   </div>
+   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
+    : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
+    ${rows.map(t => { const r = RES[t.mk]; const sh = t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:40px"><button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+    </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
+  v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
+  $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
+  $('#fPay').onchange = e => { L.payer = e.target.value; render(); };
+  let qT; $('#fQ').oninput = e => { clearTimeout(qT); qT = setTimeout(() => { L.q = e.target.value; render(); const f = $('#fQ'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 300); };
+  v.querySelectorAll('[data-sort]').forEach(b => b.onclick = () => { if (L.sort === b.dataset.sort) L.dir *= -1; else { L.sort = b.dataset.sort; L.dir = b.dataset.sort === 'd' || b.dataset.sort === 'a' ? -1 : 1; } render(); });
+  const tab = $('#ltab');
+  if (tab) {
+    tab.addEventListener('change', e => {
+      const el = e.target.closest('[data-f]'); if (!el) return; const [mk, id] = el.closest('tr').dataset.k.split('|');
+      let val = el.value; const f = el.dataset.f;
+      if (f === 'a') { val = evalExpr(val); if (!val && val !== 0) return; el.value = val; }
+      if (f === 'd' && !val) return;
+      updateTx(mk, id, { [f]: f === 'n' ? val.trim() : val });
+      if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[5].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
+    });
+    tab.addEventListener('click', e => { const b = e.target.closest('[data-del]'); if (b) { const [mk, id] = b.closest('tr').dataset.k.split('|'); deleteTx(mk, id); } });
+  }
+  const add = $('#addRow'); if (add) add.onclick = () => {
+    const mk = S.cur; const m = ensureMonth(mk); const d = mkOf(todayStr()) === mk ? todayStr() : mk + '-01';
+    m.tx.push({ id: uid(), d, c: '飲食', a: 0, n: '', p: 'L' }); touchMonth(mk); L.sort = 'd'; L.dir = -1; L.scope = 'month'; L.q = ''; L.cat = ''; L.payer = ''; render();
+    const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
+  };
+  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t金額\t備註\t付款人', ...rows.map(t => [t.d, t.c, t.a, t.n, payerName(t.p)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
+  v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
+}
+function editTxModal(mk, id) {
+  const f = findTx(mk, id); if (!f) return; const t = f.t;
+  modal(`<h2>編輯紀錄</h2>
+   <label class="field">日期<input type="date" id="eD" value="${esc(t.d)}"></label>
+   <label class="field">分類<select id="eC">${allCats().map(c => `<option ${c === t.c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+   <label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.a)}"></label>
+   <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
+   <div class="seg" id="eP">${PAYERS.map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>
+   <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
+    let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
+    b.querySelector('#eSave').onclick = () => { const a = evalExpr(b.querySelector('#eA').value); updateTx(mk, id, { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, a, n: b.querySelector('#eN').value.trim(), p }); closeModal(); render(); };
+    b.querySelector('#eDel').onclick = () => { closeModal(); deleteTx(mk, id); };
+  });
+}
+
+// ================= analysis =================
+function viewAnalysis(v) {
+  const keys = monthKeys(); const labels = keys.map(mShort); const cats = settings().lifeCats;
+  const R = keys.map(k => RES[k]);
+  const stackSeries = [...cats.map(c => ({ name: c, color: catColor(c), values: R.map(r => r.cat[c].spent) })), { name: '預算外（家庭）', color: catColor('預算外'), values: R.map(r => r.hhSpent) }, { name: '固定支出', color: catColor('固定支出'), values: R.map(r => r.fixedTotal) }];
+  const yearTotal = R.reduce((s, r) => s + r.lifeSpent + r.hhSpent + r.fixedTotal, 0);
+  const avg = R.length ? yearTotal / R.length : 0;
+  const foodY = R.reduce((s, r) => s + r.cat['飲食'].spent, 0);
+  // notes ranking
+  const byNote = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.n) { const n = t.n.replace(/[’']s\s*$/, '').trim(); byNote[n] = byNote[n] || { n, a: 0, c: 0, cat: t.c }; byNote[n].a += t.a; byNote[n].c++; }
+  const top = Object.values(byNote).sort((a, b) => b.a - a.a).slice(0, 12);
+  const wd = Array(7).fill(0), wdN = Array(7).fill(0); const days = new Set();
+  for (const k of keys) for (const t of S.months[k].tx) if (t.c === '飲食' && t.p !== 'S') { const d = ENGINE.pdate(t.d); wd[d.getDay()] += t.a; days.add(t.d); }
+  days.forEach(d => wdN[ENGINE.pdate(d).getDay()]++);
+  const best = R.reduce((b, r) => (!b || r.balance > b.balance ? r : b), null);
+  v.innerHTML = `<h1>${keys[0]?.slice(0, 4) || ''} 年度：家庭支出 ${yen(yearTotal)}，月平均 ${yen(avg)}</h1>
+   <p class="lede">飲食全年 ${yen(foodY)}（佔生活費 ${Math.round(foodY / Math.max(1, R.reduce((s, r) => s + r.lifeSpent, 0)) * 100)}%）· 個人收支年累計 ${yen(R.at(-1)?.ytd)}${best ? ` · 收支最佳月份 ${mShort(best.mk)}` : ''}</p>
+   <section class="card"><h2>每月家庭支出結構</h2><div class="fig" id="stackFig"><svg></svg></div>${legend([...stackSeries.map(s => [s.name, s.color]), ['總預算', 'var(--ink)']])}</section>
+   <div class="grid g2" style="margin-top:24px">
+    <section class="card"><h2>飲食：實際 vs 預算</h2><div class="fig sm" id="foodFig"><svg></svg></div>${legend([['實際', 'var(--red)'], ['預算', 'var(--slate)']])}</section>
+    <section class="card"><h2>Pu 應付累計與個人年累計</h2><div class="fig sm" id="puFig"><svg></svg></div>${legend([['Pu 應付累計', 'var(--c3)'], ['個人收支年累計', 'var(--slate)']])}</section>
+   </div>
+   <div class="grid g2" style="margin-top:24px;align-items:start">
+    <section class="card"><h2>花最多的項目（依備註）</h2><table class="stack"><thead><tr><th>備註</th><th>分類</th><th class="r">次數</th><th class="r">合計</th></tr></thead><tbody>${top.map(x => `<tr><td>${esc(x.n)}</td><td><span class="sw" style="background:${catColor(x.cat)}"></span>${esc(x.cat)}</td><td class="r num">${x.c}</td><td class="r num">${yen(x.a)}</td></tr>`).join('')}</tbody></table></section>
+    <section class="card"><h2>飲食：星期別平均（有消費的日子）</h2><div class="bars">${WD.map((w, i) => { const a = wdN[i] ? wd[i] / wdN[i] : 0; const mx = Math.max(...wd.map((x, j) => wdN[j] ? x / wdN[j] : 0), 1); return `<div class="row"><span>星期${w}</span><div class="track"><div class="fill" style="width:${a / mx * 100}%;background:var(--c1)"></div></div><span class="num" style="text-align:right">${yen(a)}</span></div>`; }).join('')}</div></section>
+   </div>
+   <section class="card" style="margin-top:24px"><div class="toolbar" style="justify-content:space-between"><h2 style="margin:0">月度總表</h2><button class="btn ghost sm" id="copyYear">複製為表格</button></div>
+   <div class="scroll"><table id="ytab"><thead><tr><th>月份</th><th class="r">總預算</th><th class="r">生活費</th>${cats.map(c => `<th class="r">${esc(c)}</th>`).join('')}<th class="r">固定支出</th><th class="r">預算外</th><th class="r">家庭總支出</th><th class="r">盈餘</th><th class="r">Pu 累計</th><th class="r">個人收支</th></tr></thead><tbody>
+   ${R.map(r => `<tr><td>${mShort(r.mk)}</td><td class="r num">${yen(S.months[r.mk].budgetTotal)}</td><td class="r num">${yen(r.lifeSpent)}</td>${cats.map(c => `<td class="r num ${r.cat[c].remain < 0 ? 'neg' : ''}">${yen(r.cat[c].spent)}</td>`).join('')}<td class="r num">${yen(r.fixedTotal)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num">${yen(r.hhTotal)}</td><td class="r num ${cls(r.surplus)}">${yen(r.surplus)}</td><td class="r num">${yen(r.puCum)}</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td></tr>`).join('')}
+   </tbody></table></div><p class="note">分類欄紅字＝該月含赤字結轉後超出預算。</p></section>`;
+  stackBars($('#stackFig'), labels, stackSeries, { values: keys.map(k => +S.months[k].budgetTotal || 0), color: 'var(--ink)' });
+  lineChart($('#foodFig'), labels, [{ name: '預算', values: R.map(r => r.cat['飲食'].budget), color: 'var(--slate)', dash: true }, { name: '實際', values: R.map(r => r.cat['飲食'].spent), color: 'var(--red)', end: true }], { dots: true });
+  lineChart($('#puFig'), labels, [{ name: 'Pu 應付累計', values: R.map(r => r.puCum), color: 'var(--c3)', end: true }, { name: '個人年累計', values: R.map(r => r.ytd), color: 'var(--slate)', end: true }], { dots: true });
+  $('#copyYear').onclick = () => { const t = $('#ytab'); const tsv = [...t.rows].map(r => [...r.cells].map(c => c.textContent.replace(/[¥,]/g, '').replace('−', '-')).join('\t')).join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製'), () => toast('無法複製')); };
+}
+
+// ================= month settings =================
+function listEditor(id, rows, cols, title, addLabel) {
+  return `<section class="card"><h2>${esc(title)}</h2><div class="scroll"><table class="${id}"><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.t)}</th>`).join('')}<th></th></tr></thead><tbody>
+  ${rows.map((row, i) => `<tr data-i="${i}">${cols.map(c => `<td ${c.opts ? 'style="width:110px"' : c.r ? 'style="width:120px"' : ''}>${c.opts ? `<select class="cell" data-f="${c.f}">${c.opts.map(([k, t]) => `<option value="${k}" ${String(row[c.f] ?? '') === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input class="cell ${c.r ? 'r' : ''}" data-f="${c.f}" ${c.type ? `type="${c.type}"` : ''} ${c.r ? 'inputmode="decimal"' : ''} value="${esc(c.r && row[c.f] != null ? Math.round(row[c.f] * 100) / 100 : (row[c.f] ?? ''))}">`}</td>`).join('')}<td style="width:40px"><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
+  </tbody></table></div><button class="btn ghost sm" data-addrow="${id}" style="margin-top:8px">${esc(addLabel)}</button></section>`;
+}
+function bindList(root, id, arr, cols, onChange, blank) {
+  const t = root.querySelector('table.' + id); if (!t) return;
+  t.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; const i = +el.closest('tr').dataset.i; const c = cols.find(x => x.f === el.dataset.f); arr[i][c.f] = c.r ? evalExpr(el.value) : el.value; if (c.r) el.value = arr[i][c.f]; onChange(); });
+  t.addEventListener('click', e => { if (e.target.closest('[data-rm]')) { const i = +e.target.closest('tr').dataset.i; arr.splice(i, 1); onChange(); render(); } });
+  root.querySelector(`[data-addrow="${id}"]`).onclick = () => { arr.push(clone(blank)); onChange(); render(); };
+}
+function viewMonth(v) {
+  const mk = S.cur; if (!S.months[mk]) { v.innerHTML = `<h1>${mLabel(mk)}</h1><button class="btn pri" id="mkMonth">建立 ${mLabel(mk)}（沿用上月設定）</button>`; $('#mkMonth').onclick = () => { ensureMonth(mk); touchMonth(mk); render(); }; return; }
+  const m = S.months[mk]; const r = RES[mk]; const cats = settings().lifeCats; const ch = () => touchMonth(mk);
+  const payOpt = [['L', 'Liang'], ['P', 'Pu']];
+  const fCols = [{ f: 'n', t: '項目' }, { f: 'a', t: '金額', r: 1 }, { f: 'p', t: '付款人', opts: payOpt }];
+  const pCols = [{ f: 'n', t: '項目' }, { f: 'a', t: '每月', r: 1 }];
+  const aCols = [{ f: 'n', t: '代墊內容' }, { f: 'd', t: '日期', type: 'date' }, { f: 'a', t: '金額', r: 1 }];
+  m.cats = m.cats || {}; m.fixed = m.fixed || []; m.personalFixed = m.personalFixed || []; m.advances = m.advances || [];
+  const num = (f, label, val, hint) => `<label class="field">${esc(label)}<input class="inp num" data-m="${f}" inputmode="decimal" value="${esc(Math.round((val || 0) * 100) / 100)}">${hint ? `<span class="note">${hint}</span>` : ''}</label>`;
+  v.innerHTML = `<h1>${mLabel(mk)}預算與固定支出</h1><p class="lede">可支配預算 ${yen(r.disposable)} ＝ 總預算 ${yen(m.budgetTotal)} − 共同固定 ${yen(r.fixedTotal)} − 家庭預算外提撥 ${yen(m.hhAllot)}${r.instRepay ? ` − 分期 ${yen(r.instRepay)}` : ''}${r.depHH ? ` − 家庭折舊 ${yen(r.depHH)}` : ''}；生活費預算合計 ${yen(r.lifeBudget)}。</p>
+   <div class="grid g4">${num('budgetTotal', '家庭總預算', m.budgetTotal)}${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${num('hhAllot', '家庭預算外提撥', m.hhAllot)}${num('psAllot', '個人預算外提撥', m.psAllot)}${num('repay', 'Pu 本月償還', m.repay)}${num('retain', '收入保留', m.retain)}</div>
+   <section class="card" style="margin-top:20px"><h2>生活費分類預算</h2><div class="grid g4">${cats.map(c => `<label class="field"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}${r.cat[c].deficit ? ` <span class="neg">（結轉 ${yen(r.cat[c].deficit)}）</span>` : ''}</span><input class="inp num" data-cat="${esc(c)}" inputmode="decimal" value="${esc(m.cats[c] || 0)}"></label>`).join('')}</div></section>
+   <div class="grid g2" style="margin-top:20px;align-items:start">
+    ${listEditor('fx', m.fixed, fCols, `共同固定支出 ${yen(r.fixedTotal)}`, '＋ 新增項目')}
+    ${listEditor('pf', m.personalFixed, pCols, `個人固定支出 ${yen(r.pFixed)}`, '＋ 新增訂閱')}
+   </div>
+   <div class="grid g2" style="margin-top:20px;align-items:start">${listEditor('adv', m.advances, aCols, '幫 Pu 代墊（加到應付累計）', '＋ 新增代墊')}
+    <section class="card"><h2>建立下個月</h2><p class="note">新月份會複製本月的總預算、分類預算、收入、提撥與兩份固定支出清單；記帳時若該月不存在也會自動建立。</p><button class="btn" id="mkNext">建立 ${mLabel(nextMk(mk))}</button>
+    <h3 style="margin-top:16px">刪除這個月</h3><button class="btn ghost sm" id="delMonth" style="color:var(--red)">刪除 ${mLabel(mk)} 全部資料</button></section></div>`;
+  v.querySelectorAll('[data-m]').forEach(el => el.onchange = () => { m[el.dataset.m] = evalExpr(el.value); el.value = m[el.dataset.m]; ch(); render(); });
+  v.querySelectorAll('[data-cat]').forEach(el => el.onchange = () => { m.cats[el.dataset.cat] = evalExpr(el.value); ch(); render(); });
+  bindList(v, 'fx', m.fixed, fCols, ch, { n: '', a: 0, p: 'L' });
+  bindList(v, 'pf', m.personalFixed, pCols, ch, { n: '', a: 0 });
+  bindList(v, 'adv', m.advances, aCols, ch, { n: '', d: todayStr(), a: 0 });
+  $('#mkNext').onclick = () => { const n = nextMk(mk); if (S.months[n]) { toast('已經存在'); } else { ensureMonth(n); touchMonth(n); } S.cur = n; render(); };
+  $('#delMonth').onclick = () => ask(`刪除 ${mLabel(mk)}？`, `會刪除這個月的 ${m.tx.length} 筆明細與所有設定，之後月份的結轉會重新計算。`, '刪除', async () => { delete S.months[mk]; recompute(); await removeMonthDoc(mk).catch(e => toast('刪除失敗')); S.cur = monthKeys().slice(-1)[0] || mkOf(todayStr()); render(); }, true);
+}
+
+// ================= split =================
+function viewSplit(v) {
+  const keys = monthKeys(); const R = keys.map(k => RES[k]); const last = R.at(-1);
+  v.innerHTML = `<h1>Pu 目前應付 Liang ${yen(last?.puCum)}</h1><p class="lede">每月：Pu 應補 ＝（共同支出總額 × Pu 比例 − Pu 已付）＋（固定支出同理），減去償還、加上代墊，逐月累計。期初 ${yen(settings().opening.pu)}。</p>
+   <div class="fig sm" id="splitFig"><svg></svg></div>${legend([['Pu 應付累計', 'var(--c3)']])}
+   <div class="scroll" style="margin-top:16px"><table><thead><tr><th>月份</th><th class="r">比例 L:P</th><th class="r">Liang 先付</th><th class="r">Pu 先付</th><th class="r">生活費應補</th><th class="r">固定支出應補</th><th class="r">償還</th><th class="r">代墊</th><th class="r">累計</th></tr></thead><tbody>
+   ${R.map(r => `<tr><td><button class="icon" style="width:auto;color:inherit" data-month="${r.mk}">${mShort(r.mk)}</button></td><td class="r num">${Math.round(r.sL * 100)}:${Math.round(r.sP * 100)}</td><td class="r num">${yen(r.paidL)}</td><td class="r num">${yen(r.paidP)}</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td><td class="r num">${yen(r.fixedShareP)}</td><td class="r num">${yen(-(S.months[r.mk].repay || 0))}</td><td class="r num">${yen(r.advSum)}</td><td class="r num"><b>${yen(r.puCum)}</b></td></tr>`).join('')}
+   </tbody></table></div>
+   <div class="panel" style="margin-top:20px;max-width:520px;display:grid;gap:10px"><h3>記錄 Pu 還款（${mLabel(S.cur)}）</h3><div class="toolbar"><input class="inp num" id="repayAmt" inputmode="decimal" placeholder="金額" style="flex:1"><button class="btn pri" id="repayBtn">加到本月償還</button></div><p class="note">本月目前已記償還 ${yen(S.months[S.cur]?.repay || 0)}。</p></div>`;
+  lineChart($('#splitFig'), keys.map(mShort), [{ name: 'Pu 應付累計', values: R.map(r => r.puCum), color: 'var(--c3)', end: true }], { dots: true });
+  v.querySelectorAll('[data-month]').forEach(b => b.onclick = () => { S.cur = b.dataset.month; go('overview'); });
+  $('#repayBtn').onclick = () => { const a = evalExpr($('#repayAmt').value); if (!a) return; const m = ensureMonth(S.cur); m.repay = (+m.repay || 0) + a; touchMonth(S.cur); toast(`已記償還 ${yen(a)}`); render(); };
+}
+
+// ================= funds & reimbursements =================
+function viewFunds(v) {
+  const keys = monthKeys(); const R = keys.map(k => RES[k]); const last = R.at(-1);
+  const rb = S.meta.reimb || (S.meta.reimb = { events: [] });
+  v.innerHTML = `<h1>基金與報帳</h1><p class="lede">目前：家庭預算外 ${yen(last?.hhBal)} · 個人預算外 ${yen(last?.psBal)} · 共同報帳未入帳 ${yen(last?.jrBal)} · 個人報帳未入帳 ${yen(last?.prBal)}</p>
+   <div class="fig sm" id="fundFig"><svg></svg></div>${legend([['家庭預算外', 'var(--c6)'], ['個人預算外', 'var(--c4)'], ['共同報帳', 'var(--c3)'], ['個人報帳', 'var(--slate)']])}
+   <div class="scroll" style="margin-top:12px"><table><thead><tr><th>月份</th><th class="r">家庭提撥</th><th class="r">家庭支出</th><th class="r">家庭餘額</th><th class="r">個人提撥</th><th class="r">個人支出</th><th class="r">個人餘額</th><th class="r">共同報帳變化</th><th class="r">共同未入帳</th><th class="r">個人報帳變化</th><th class="r">個人未入帳</th></tr></thead><tbody>
+   ${R.map(r => { const m = S.months[r.mk]; return `<tr><td>${mShort(r.mk)}</td><td class="r num">${yen(m.hhAllot)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num ${cls(r.hhBal)}"><b>${yen(r.hhBal)}</b></td><td class="r num">${yen(m.psAllot)}</td><td class="r num">${yen(r.psSpent)}</td><td class="r num ${cls(r.psBal)}"><b>${yen(r.psBal)}</b></td><td class="r num">${yen(r.jrChange, true)}</td><td class="r num ${cls(r.jrBal)}">${yen(r.jrBal)}</td><td class="r num">${yen(r.prChange, true)}</td><td class="r num ${cls(r.prBal)}">${yen(r.prBal)}</td></tr>`; }).join('')}
+   </tbody></table></div><p class="note">期初餘額在「設定」修改。預算外：分類「預算外」，付款人自付＝個人，其他＝家庭。報帳：分類「報帳」，代墊輸入正數、入帳輸入負數。</p>
+   <div class="toolbar" style="margin-top:24px;justify-content:space-between"><h2 style="margin:0">報帳資料</h2><button class="btn" id="addEv">＋ 新增報帳項目群組</button></div>
+   <div class="grid g2" id="evs">${rb.events.map((e, ei) => { const tot = e.items.reduce((s, x) => s + (+x.a || 0), 0); return `<section class="card" data-ev="${ei}"><div class="toolbar" style="justify-content:space-between;margin:0"><input class="cell" data-evname value="${esc(e.name)}" style="font:600 18px var(--serif);max-width:70%"><span class="num">${yen(tot)}</span></div>
+     <div class="scroll"><table><thead><tr><th>品目</th><th class="r">金額</th><th>刷卡</th><th>卡片</th><th>付款人</th><th>手續</th><th>入帳</th><th></th></tr></thead><tbody>${e.items.map((it, ii) => `<tr data-it="${ii}"><td><input class="cell" data-f="n" value="${esc(it.n)}"></td><td style="width:110px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(it.a ?? '')}"></td><td style="width:100px"><input class="cell" data-f="d" value="${esc(it.d)}"></td><td style="width:70px"><input class="cell" data-f="card" value="${esc(it.card)}"></td><td style="width:70px"><input class="cell" data-f="payer" value="${esc(it.payer)}"></td><td style="width:60px"><input class="cell" data-f="status" value="${esc(it.status)}"></td><td style="width:44px;text-align:center"><input type="checkbox" data-f="done" ${it.done ? 'checked' : ''} aria-label="已入帳"></td><td style="width:36px"><button class="icon" data-rmit aria-label="刪除">✕</button></td></tr>`).join('')}</tbody></table></div>
+     <div class="toolbar" style="margin-top:6px"><button class="btn ghost sm" data-addit>＋ 品目</button><button class="btn ghost sm" data-rmev style="margin-left:auto;color:var(--red)">刪除群組</button></div></section>`; }).join('')}</div>`;
+  lineChart($('#fundFig'), keys.map(mShort), [{ name: '家庭預算外', values: R.map(r => r.hhBal), color: 'var(--c6)' }, { name: '個人預算外', values: R.map(r => r.psBal), color: 'var(--c4)' }, { name: '共同報帳', values: R.map(r => r.jrBal), color: 'var(--c3)' }, { name: '個人報帳', values: R.map(r => r.prBal), color: 'var(--slate)' }], { dots: true });
+  const ch = () => touchMeta('reimb');
+  $('#addEv').onclick = () => { rb.events.push({ id: uid(), name: '新的報帳 ' + new Date().getFullYear(), items: [{ id: uid(), n: '報名費', a: null, d: '', card: '', payer: '', status: '', done: false }] }); ch(); render(); };
+  const evs = $('#evs');
+  evs.addEventListener('change', e => {
+    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ev = rb.events[+sec.dataset.ev];
+    if (e.target.matches('[data-evname]')) { ev.name = e.target.value; ch(); return; }
+    const el = e.target.closest('[data-f]'); if (!el) return; const it = ev.items[+el.closest('tr').dataset.it];
+    const f = el.dataset.f; it[f] = f === 'done' ? el.checked : f === 'a' ? (el.value === '' ? null : evalExpr(el.value)) : el.value; ch();
+    if (f === 'a') render();
+  });
+  evs.addEventListener('click', e => {
+    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ei = +sec.dataset.ev; const ev = rb.events[ei];
+    if (e.target.closest('[data-addit]')) { ev.items.push({ id: uid(), n: '', a: null, d: '', card: '', payer: '', status: '', done: false }); ch(); render(); }
+    if (e.target.closest('[data-rmit]')) { ev.items.splice(+e.target.closest('tr').dataset.it, 1); ch(); render(); }
+    if (e.target.closest('[data-rmev]')) ask(`刪除「${ev.name}」？`, '這個報帳群組的所有品目都會刪除。', '刪除', () => { rb.events.splice(ei, 1); ch(); render(); }, true);
+  });
+}
+
+// ================= assets =================
+function viewAssets(v) {
+  const A = S.meta.assets || (S.meta.assets = { assets: [], inst: [], inflation: 0.03 });
+  const now = new Date(); const curEnd = ENGINE.eom(mkOf(todayStr()));
+  const aRows = A.assets.map(a => { const mon = ENGINE.assetMonthly(a, A.inflation ?? 0.03); const due = a.d ? ENGINE.addMonths(a.d, a.m) : null; const el = a.d ? Math.max(0, (now.getFullYear() - ENGINE.pdate(a.d).getFullYear()) * 12 + now.getMonth() - ENGINE.pdate(a.d).getMonth()) : 0; const rem = due && due > now ? Math.max(0, a.a - a.a / a.m * el) : 0; return { a, mon, due, rem, active: ENGINE.activeAt(a.d, a.m, curEnd) }; });
+  const iRows = A.inst.map(x => { const mon = Math.ceil(x.a / x.m); const due = x.d ? ENGINE.addMonths(x.d, x.m) : null; const left = due && due > now ? Math.ceil((due - now) / 864e5 / 30) : 0; return { x, mon, due, left, active: ENGINE.activeAt(x.d, x.m, curEnd) }; });
+  const fmtD = d => d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}` : '—';
+  const totRem = aRows.reduce((s, r) => s + r.rem, 0), totMon = aRows.filter(r => r.active).reduce((s, r) => s + r.mon, 0);
+  const instMon = iRows.filter(r => r.active).reduce((s, r) => s + r.mon, 0), instLeft = iRows.reduce((s, r) => s + r.mon * r.left, 0);
+  v.innerHTML = `<h1>資產現值 ${yen(totRem)}，本月折舊 ${yen(totMon)}</h1><p class="lede">折舊每月 ＝ 初始價值 ÷ 耐用月數 × 通膨係數（(1+${((A.inflation ?? .03) * 100).toFixed(1)}%)^整年數）。個人資產計入個人收支；家庭資產計入家庭預算扣除並依比例分攤。分期每月負擔 ${yen(instMon)}，剩餘 ${yen(instLeft)}。</p>
+   <section class="card"><h2>折舊資產</h2><div class="scroll"><table class="as"><thead><tr><th>品項</th><th class="r">初始價值</th><th class="r">耐用月數</th><th>購買日期</th><th>歸屬</th><th>備註</th><th class="r">每月折舊</th><th>到期</th><th class="r">剩餘價值</th><th></th></tr></thead><tbody>
+   ${aRows.map((r, i) => `<tr data-i="${i}"><td><input class="cell" data-f="n" value="${esc(r.a.n)}"></td><td style="width:120px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(r.a.a)}"></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(r.a.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(r.a.d || '')}"></td><td style="width:90px"><select class="cell" data-f="owner">${['個人', '家庭'].map(o => `<option ${o === (r.a.owner || '個人') ? 'selected' : ''}>${o}</option>`).join('')}</select></td><td><input class="cell" data-f="note" value="${esc(r.a.note || '')}"></td><td class="r num">${yen(r.mon)}</td><td class="num">${fmtD(r.due)}</td><td class="r num">${yen(r.rem)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
+   </tbody></table></div><div class="toolbar" style="margin-top:8px"><button class="btn ghost sm" id="addAs">＋ 新增資產</button><label class="field" style="flex-direction:row;display:flex;align-items:center;gap:8px;margin-left:auto">年通膨率 %<input class="inp num" id="infl" style="width:90px" inputmode="decimal" value="${esc(((A.inflation ?? .03) * 100).toFixed(1))}"></label></div></section>
+   <section class="card" style="margin-top:24px"><h2>分期付款</h2><div class="scroll"><table class="in"><thead><tr><th>品項</th><th>類別</th><th class="r">花費</th><th class="r">分擔月數</th><th>購買日期</th><th class="r">每月負擔</th><th>到期</th><th class="r">剩餘月數</th><th class="r">剩餘負擔</th><th></th></tr></thead><tbody>
+   ${iRows.map((r, i) => `<tr data-i="${i}"><td><input class="cell" data-f="n" value="${esc(r.x.n)}"></td><td style="width:90px"><input class="cell" data-f="cat" value="${esc(r.x.cat || '')}"></td><td style="width:110px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(r.x.a)}"></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(r.x.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(r.x.d || '')}"></td><td class="r num">${yen(r.mon)}</td><td class="num">${fmtD(r.due)}</td><td class="r num">${r.left}</td><td class="r num">${yen(r.mon * r.left)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
+   </tbody></table></div><button class="btn ghost sm" id="addIn" style="margin-top:8px">＋ 新增分期</button><p class="note">進行中的分期每月負擔會從家庭可支配預算扣除。</p></section>`;
+  const ch = () => { touchMeta('assets'); };
+  const bindT = (sel, arr, numF) => { const t = v.querySelector(sel); t.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; const i = +el.closest('tr').dataset.i; const f = el.dataset.f; arr[i][f] = numF.includes(f) ? (f === 'm' ? Math.max(1, parseInt(el.value) || 1) : evalExpr(el.value)) : el.value; ch(); render(); }); t.addEventListener('click', e => { if (e.target.closest('[data-rm]')) { arr.splice(+e.target.closest('tr').dataset.i, 1); ch(); render(); } }); };
+  bindT('table.as', A.assets, ['a', 'm']); bindT('table.in', A.inst, ['a', 'm']);
+  $('#addAs').onclick = () => { A.assets.push({ id: uid(), n: '', a: 0, m: 48, d: todayStr(), note: '', owner: '個人' }); ch(); render(); };
+  $('#addIn').onclick = () => { A.inst.push({ id: uid(), n: '', cat: '', a: 0, m: 12, d: todayStr() }); ch(); render(); };
+  $('#infl').onchange = e => { A.inflation = (parseFloat(e.target.value) || 0) / 100; ch(); render(); };
+}
+
+// ================= cash =================
+function viewCash(v) {
+  const C = S.meta.cash || (S.meta.cash = { accounts: [], cards: [], snaps: [], exclude: [] });
+  C.exclude = C.exclude || ['台銀(外幣）', '台銀（台幣活存'];
+  const snaps = [...C.snaps].sort((a, b) => a.d < b.d ? -1 : 1);
+  // carry-forward balances
+  const lastB = {}, lastC = {}; const series = [];
+  for (const s of snaps) { Object.assign(lastB, s.b || {}); Object.assign(lastC, s.cc || {}); const assets = C.accounts.filter(a => !C.exclude.includes(a)).reduce((t, a) => t + (lastB[a] || 0), 0); const debt = C.cards.reduce((t, c) => t + (lastC[c] || 0), 0); series.push({ d: s.d, assets, debt, net: assets - debt }); }
+  const lt = series.at(-1) || { assets: 0, debt: 0, net: 0 }; const yr = series.filter(x => x.d >= `${new Date().getFullYear()}-01-01`)[0];
+  const showN = 24; const recent = snaps.slice(-showN).reverse();
+  v.innerHTML = `<h1>存款合計 ${yen(lt.assets)}${yr ? `，今年 ${yen(lt.assets - yr.assets, true)}` : ''}</h1><p class="lede">各帳戶以最近一次登錄的餘額結轉加總（不含：${C.exclude.map(esc).join('、') || '無'}）。信用卡未繳 ${yen(lt.debt)}（最近登錄），淨額 ${yen(lt.net)}。</p>
+   <div class="fig" id="cashFig"><svg></svg></div>${legend([['存款合計（日幣帳戶）', 'var(--slate)']])}
+   <div class="grid g2" style="margin-top:24px;align-items:start">
+    <section class="card"><h2>新增快照</h2><label class="field">日期<input type="date" class="inp" id="snD" value="${todayStr()}"></label>
+      <div class="grid g2" style="margin-top:8px">${C.accounts.map(a => `<label class="field">${esc(a)}<input class="inp num" data-acc="${esc(a)}" inputmode="decimal" value="${esc(lastB[a] ?? '')}"></label>`).join('')}</div>
+      <h3 style="margin-top:12px">信用卡未繳</h3><div class="grid g2">${C.cards.map(a => `<label class="field">${esc(a)}<input class="inp num" data-card="${esc(a)}" inputmode="decimal" value="${esc(lastC[a] ?? '')}"></label>`).join('')}</div>
+      <div class="toolbar" style="margin-top:12px"><button class="btn pri" id="snSave">儲存快照</button><button class="btn ghost sm" id="accEdit">管理帳戶</button></div></section>
+    <section class="card"><h2>最近 ${recent.length} 筆快照</h2><div class="scroll"><table><thead><tr><th>日期</th><th class="r">合計</th><th class="r">變化</th><th></th></tr></thead><tbody>
+      ${recent.map(s => { const i = series.findIndex(x => x.d === s.d); const x = series[i], p = series[i - 1]; return `<tr><td>${esc(s.d)}</td><td class="r num">${yen(x?.assets)}</td><td class="r num ${p ? cls(x.assets - p.assets) : ''}">${p ? yen(x.assets - p.assets, true) : ''}</td><td><button class="icon" data-snap="${esc(s.id || s.d)}" aria-label="檢視">⋯</button></td></tr>`; }).join('')}
+    </tbody></table></div></section></div>`;
+  lineChart($('#cashFig'), series.map(x => x.d.slice(2, 7).replace('-', '/')), [{ name: '存款合計', values: series.map(x => x.assets), color: 'var(--slate)', end: true }]);
+  $('#snSave').onclick = () => {
+    const d = $('#snD').value; if (!d) return; const b = {}, cc = {};
+    v.querySelectorAll('[data-acc]').forEach(el => { if (el.value !== '') b[el.dataset.acc] = evalExpr(el.value); });
+    v.querySelectorAll('[data-card]').forEach(el => { if (el.value !== '') cc[el.dataset.card] = evalExpr(el.value); });
+    const ex = C.snaps.find(s => s.d === d); if (ex) { ex.b = b; ex.cc = cc; } else C.snaps.push({ id: uid(), d, b, cc });
+    touchMeta('cash'); toast('已儲存快照'); render();
+  };
+  v.querySelectorAll('[data-snap]').forEach(b => b.onclick = () => {
+    const s = C.snaps.find(x => (x.id || x.d) === b.dataset.snap); if (!s) return;
+    modal(`<h2>${esc(s.d)} 快照</h2><table>${Object.entries(s.b || {}).map(([k, x]) => `<tr><td>${esc(k)}</td><td class="r num">${yen(x)}</td></tr>`).join('')}${Object.entries(s.cc || {}).map(([k, x]) => `<tr><td>${esc(k)}（卡）</td><td class="r num neg">${yen(x)}</td></tr>`).join('')}</table><div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="snDel" style="color:var(--red)">刪除快照</button><button class="btn" data-close>關閉</button></div>`, bx => bx.querySelector('#snDel').onclick = () => { C.snaps.splice(C.snaps.indexOf(s), 1); touchMeta('cash'); closeModal(); render(); });
+  });
+  $('#accEdit').onclick = () => modal(`<h2>管理帳戶</h2><label class="field">存款帳戶（每行一個）<textarea id="accA" rows="8">${esc(C.accounts.join('\n'))}</textarea></label><label class="field">不計入合計（非日幣等，每行一個）<textarea id="accX" rows="3">${esc(C.exclude.join('\n'))}</textarea></label><label class="field">信用卡（每行一個）<textarea id="accC" rows="3">${esc(C.cards.join('\n'))}</textarea></label><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="accOk">儲存</button></div>`, bx => bx.querySelector('#accOk').onclick = () => { const sp = id => bx.querySelector(id).value.split('\n').map(x => x.trim()).filter(Boolean); C.accounts = sp('#accA'); C.exclude = sp('#accX'); C.cards = sp('#accC'); touchMeta('cash'); closeModal(); render(); });
+}
+
+// ================= settings =================
+function viewSettings(v) {
+  const st = S.meta.settings || (S.meta.settings = clone(DEFAULT_SETTINGS)); const o = st.opening;
+  const f = (k, l) => `<label class="field">${esc(l)}<input class="inp num" data-op="${k}" inputmode="decimal" value="${esc(o[k] ?? 0)}"></label>`;
+  const n = pendingCount();
+  v.innerHTML = `<h1>設定</h1><p class="lede">資料先存在這台裝置，離線也能記帳；連上網路後自動和 Google Drive 同步。</p>
+   <section class="card"><h2>同步</h2>
+    <div class="grid g2"><label class="field">Apps Script 同步網址<input class="inp" id="sUrl" value="${esc(SY.url)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <label class="field">同步密碼<input class="inp" id="sTok" value="${esc(SY.token)}" autocomplete="off"></label></div>
+    <div class="toolbar" style="margin-top:10px"><button class="btn pri" id="sSave">儲存並同步</button><button class="btn ghost" id="sNow">立即同步</button></div>
+    <p class="note">${SY.last ? '上次同步：' + esc(new Date(SY.last).toLocaleString('ja-JP')) : '尚未同步'} · 待同步 ${n} 份 · ${navigator.onLine ? '連線中' : '離線'}${SY.err ? ` · <span class="neg">錯誤：${esc(SY.err)}</span>` : ''}</p></section>
+   <section class="card" style="margin-top:20px"><h2>期初餘額</h2><div class="grid g3">${f('hh', '家庭預算外')}${f('ps', '個人預算外')}${f('jr', '共同報帳未入帳')}${f('pr', '個人報帳未入帳')}${f('pu', 'Pu 應付累計')}</div></section>
+   <section class="card" style="margin-top:20px"><h2>分類</h2><label class="field">生活費分類（有預算、赤字結轉；逗號分隔）<input class="inp" id="stCats" value="${esc(st.lifeCats.join(', '))}"></label><p class="note">「預算外」與「報帳」是固定的特殊分類。</p></section>
+   <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
+   <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p></section>`;
+  v.querySelectorAll('[data-op]').forEach(el => el.onchange = () => { o[el.dataset.op] = evalExpr(el.value); touchMeta('settings'); });
+  $('#stCats').onchange = e => { const c = e.target.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean); if (c.length) { st.lifeCats = c; touchMeta('settings'); render(); } };
+  $('#sSave').onclick = async () => {
+    const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim();
+    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
+    SY.url = url; SY.token = tok; SY.err = ''; saveLocal(); await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
+  };
+  $('#sNow').onclick = async () => { await syncNow(); render(); };
+  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
+  $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
+    try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
+  $('#resetDev').onclick = () => ask('清除這台裝置的資料？', pendingCount() ? `還有 ${pendingCount()} 份資料沒同步，清除後會遺失。` : '雲端資料不受影響，之後可以重新下載。', '清除', () => { try { localStorage.removeItem(LS_DATA); localStorage.removeItem(LS_SYNC); } catch { } location.reload(); }, true);
+}
+
+// ================= service worker =================
+function setupSW() {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('有新版本', () => location.reload(), '重新載入'); }); });
+    setInterval(() => reg.update().catch(() => { }), 3600e3);
+  }).catch(e => console.warn('sw', e));
+}
+
+// ================= more =================
+
+function viewMore(v) {
+  v.innerHTML = `<h1>更多</h1><div class="grid" style="max-width:520px">${VIEWS.filter(x => !['add', 'overview', 'ledger', 'analysis'].includes(x.id)).map(x => `<button class="btn ghost" data-go="${x.id}" style="text-align:left;min-height:52px;display:flex;gap:10px;align-items:center">${ico(x.i).replace('<svg', '<svg width="20" height="20"')}${esc(x.t)}</button>`).join('')}</div>
+  <p class="note" style="margin-top:16px">月總覽、分析等在 Mac 寬螢幕上較易閱讀。</p>`;
+}
+
+
+// ================= start =================
+addEventListener('resize', (() => { let w = isPhone(); return () => { if (isPhone() !== w) { w = isPhone(); render(); } }; })());
+render();
+connect();
+}
+</script>
+</body></html>
