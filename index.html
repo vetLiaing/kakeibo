@@ -630,11 +630,13 @@ async function processReceipts() {
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
       if (!navigator.onLine) break;
       try {
-        const res = await apiLong({ op: 'receipt', img: it.b64, mime: 'image/jpeg', cats: settings().lifeCats, today: it.d });
+        const res = await apiLong({ op: 'receipt', img: it.b64, mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
         addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
-        it.status = 'error'; it.err = String(e.message || e); await rqPut(it);
+        it.status = 'error'; it.err = String(e.message || e);
+        if (it.err === 'unknown op') it.err = '同步網址指向的 Apps Script 還是舊版（請看設定說明）';
+        await rqPut(it);
         toast('收據辨識失敗：' + it.err);
       }
     }
@@ -652,13 +654,25 @@ function addFromReceipt(it, res) {
   if (!a) throw new Error('看不出金額');
   let d = /^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : it.d;
   const diff = (ENGINE.pdate(d) - ENGINE.pdate(it.d)) / 864e5; if (diff > 1 || diff < -60) d = it.d; // implausible date → day of photo
-  const cats = settings().lifeCats; const c = cats.includes(res.category) ? res.category : (cats.includes('其他') ? '其他' : cats[0]);
-  const cur = (res.currency || 'JPY').toUpperCase();
-  let n = (res.store || '').trim(); if (cur !== 'JPY') n = `${n} ${cur} ${a}`.trim();
-  if (res.items && res.items.length && n.length < 24) n = (n ? n + '：' : '') + res.items.slice(0, 3).join('、');
-  const t = { id: uid(), d, c, a, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
-  const mk = mkOf(d); const m = ensureMonth(mk); m.tx.push(t); touchMonth(mk);
-  toast(`已記 ${c} ${yen(a)}${res.store ? '（' + res.store + '）' : ''}${cur !== 'JPY' ? ' 外幣請確認' : ''}`, () => editTxModal(mk, t.id), '修改');
+  const cats = [...settings().lifeCats, '預算外']; const fb = cats.includes('其他') ? '其他' : cats[0];
+  const cur = (res.currency || 'JPY').toUpperCase(); const store = (res.store || '').trim();
+  let parts = (res.splits || []).filter(s => +s.amount > 0).map(s => ({ c: cats.includes(s.category) ? s.category : fb, a: +s.amount, rates: s.rates || [], items: s.items || [] }));
+  if (!parts.length) parts = [{ c: cats.includes(res.category) ? res.category : fb, a, rates: [], items: res.items || [] }];
+  const multi = parts.length > 1;
+  const mk = mkOf(d); const m = ensureMonth(mk); const added = [];
+  for (const p of parts) {
+    let n = store; if (cur !== 'JPY') n = `${n} ${cur} ${p.a}`.trim();
+    if (p.items.length && n.length < 24) n = (n ? n + '：' : '') + p.items.slice(0, 3).join('、');
+    if (multi && p.rates.length) n += `（${p.rates.join('/')}%）`;
+    const t = { id: uid(), d, c: p.c, a: Math.round(p.a * 100) / 100, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+    if (p.rates.length === 1) t.tax = p.rates[0];
+    m.tx.push(t); added.push(t);
+  }
+  touchMonth(mk);
+  const msg = multi ? `已拆成 ${added.length} 筆：${added.map(t => `${t.c} ${yen(t.a)}`).join('、')}` : `已記 ${added[0].c} ${yen(added[0].a)}${store ? '（' + store + '）' : ''}`;
+  toast(msg + (cur !== 'JPY' ? ' 外幣請確認' : ''), () => {
+    if (multi) { S.ledger.scope = 'month'; S.ledger.q = store; S.cur = mk; go('ledger'); } else editTxModal(mk, added[0].id);
+  }, '修改');
 }
 function receiptPanel() {
   if (!RQ.items.length) return '';
