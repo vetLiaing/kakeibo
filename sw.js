@@ -1,5 +1,5 @@
 // 家計簿 service worker: keeps the app usable offline.
-const VERSION = 'kk-v9';
+const VERSION = 'kk-v10';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 const FONT_CACHE = 'kk-fonts';
 
