@@ -276,7 +276,7 @@ const ENGINE = (() => {
       const puCum = puPrev + puMonth - (+m.repay || 0) - repayTx + advSum + advTx;
       const dep = own => sum((assetsDoc?.assets || []).filter(a => (a.owner || '個人') === own && activeAt(a.d, a.m, mEnd)), a => assetMonthly(a, infl));
       const depPS = dep('個人'), depHH = dep('家庭'), depPu = dep('Pu');
-      const deduct = instRepay + depHH + fixedTotal + (+m.hhAllot || 0);
+      const deduct = fixedTotal + (+m.hhAllot || 0);  // 總預算 − 共同固定 − 家庭預算外 ＝ 生活支出預算
       const disposable = (+m.budgetTotal || 0) - deduct;
       const hhTotal = lifeSpent + (+m.hhAllot || 0) + fixedTotal;
       const surplus = (+m.budgetTotal || 0) - hhTotal;
@@ -454,7 +454,7 @@ async function syncNow(round = 0) {
   } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
   finally {
     syncing = false; saveLocal();
-    if (changed) { migrateReimb(); fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
+    if (changed) { migrateReimb(); migrateBudget(); fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
     updSync();
     if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
     if (!SY.err && typeof processReceipts === 'function') processReceipts();
@@ -464,7 +464,7 @@ async function syncNow(round = 0) {
 function connect() {
   const L = ls.get(LS_DATA, null);
   if (L) { S.months = L.months || {}; Object.assign(S.meta, L.meta || {}); }
-  migrateReimb();
+  migrateReimb(); migrateBudget();
   S.loaded = true; boot(); updSync();
   try { navigator.storage?.persist?.(); } catch { }
   addEventListener('online', () => { syncNow(); fxFillPending(); });
@@ -480,7 +480,7 @@ function ensureMonth(mk) {
   if (S.months[mk]) return S.months[mk];
   const keys = monthKeys().filter(k => k < mk); const base = keys.length ? S.months[keys[keys.length - 1]] : null;
   const m = base ? { ...clone(base), tx: [], del: [], repay: 0, advances: [], retain: 0 }
-    : { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, tx: [], del: [] };
+    : { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, lifeTotal: 0, bv3: 1, tx: [], del: [] };
   S.months[mk] = m; return m;
 }
 
@@ -958,6 +958,12 @@ function projOpts(sel, opt = {}) {
   const ps = projList().filter(p => !p.closed || p.id === sel);
   return `<option value="">${esc(opt.none || '不指定專案')}</option>` + ps.map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}${p.type === 'r' ? '（報帳）' : ''}${p.closed ? '（已結案）' : ''}</option>`).join('') + (opt.add ? '<option value="__new">＋ 新增專案…</option>' : '');
 }
+function migrateBudget() { // 總預算＝生活費（lifeTotal）＋家庭預算外；從舊資料推出生活費，盈餘等數字不變
+  for (const [k, m] of Object.entries(S.months)) if (!m.bv3) {
+    m.lifeTotal = m.bv2 ? (+m.budgetTotal || 0) : (+m.budgetTotal || 0) - (+m.hhAllot || 0);
+    m.budgetTotal = m.lifeTotal + (+m.hhAllot || 0); delete m.bv2; m.bv3 = 1; persist('m', k);
+  }
+}
 function migrateReimb() { // the old 報帳資料 groups become 報帳專案 (same ids, so two devices never duplicate them)
   if (S.meta.proj || !S.meta.reimb?.events?.length) return;
   S.meta.proj = { list: S.meta.reimb.events.map(e => ({ id: e.id, name: e.name, type: 'r', created: todayStr() })) }; persist('x', 'proj');
@@ -1315,7 +1321,7 @@ function viewOverview(v) {
   const pace = cum.map((_, i) => (r.lifeBudget + r.lifeDeficit) * (i + 1) / dim);
   v.innerHTML = `
    <h1>${mLabel(mk)}家庭支出 ${yen(r.hhTotal)}，${verdict}</h1>
-   <p class="lede">總預算 ${yen(m.budgetTotal)} ＝ 生活費 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭預算外提撥 ${yen(m.hhAllot)}</p>
+   <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭預算外提撥 ${yen(m.hhAllot)}</p>
    <div class="grid g4" style="margin-bottom:24px">
     ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeBudget)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}`, r.lifeRemain)}
     ${kpi('飲食 每日平均', yen(r.avgFood), `每日預算 ${yen(r.foodDaily)} · ${r.foodOver > 0 ? '透支 ' + yen(r.foodOver) : '結餘 ' + yen(-r.foodOver)}`, -r.foodOver)}
@@ -1554,29 +1560,41 @@ function viewMonth(v) {
   const aCols = [{ f: 'n', t: '代墊內容' }, { f: 'd', t: '日期', type: 'date' }, { f: 'a', t: '金額', r: 1 }];
   m.cats = m.cats || {}; m.fixed = m.fixed || []; m.personalFixed = m.personalFixed || []; m.advances = m.advances || [];
   const num = (f, label, val, hint) => `<label class="field">${esc(label)}<input class="inp num" data-m="${f}" inputmode="decimal" value="${esc(Math.round((val || 0) * 100) / 100)}">${hint ? `<span class="note">${hint}</span>` : ''}</label>`;
-  v.innerHTML = `<h1>${mLabel(mk)}預算與固定支出</h1><p class="lede">可支配預算 ${yen(r.disposable)} ＝ 總預算 ${yen(m.budgetTotal)} − 共同固定 ${yen(r.fixedTotal)} − 家庭預算外提撥 ${yen(m.hhAllot)}${r.instRepay ? ` − 分期 ${yen(r.instRepay)}` : ''}${r.depHH ? ` − 家庭折舊 ${yen(r.depHH)}` : ''}；生活費預算合計 ${yen(r.lifeBudget)}。</p>
+  const fixedSum = (m.fixed || []).reduce((s, f) => s + (+f.a || 0), 0);
+  if (m.lifeTotal == null) m.lifeTotal = (+m.budgetTotal || 0) - (+m.hhAllot || 0);
+  const lifeT = +m.lifeTotal || 0, spendB = lifeT - fixedSum;
+  v.innerHTML = `<h1>${mLabel(mk)}預算與固定支出</h1><p class="lede">家庭總預算 ${yen(m.budgetTotal)} ＝ 生活費 ${yen(lifeT)}（共同固定支出 ${yen(fixedSum)} ＋ 生活支出 ${yen(spendB)}）＋ 家庭預算外 ${yen(m.hhAllot)}</p>
    ${budgetCheckHTML(m, r)}
-   <div class="grid g4">${(() => { const auto = Math.round(autoBudget(m, r)); const parts = [['生活費', r.lifeBudget], ['共同固定', r.fixedTotal], ['家庭預算外', m.hhAllot], ['分期', r.instRepay], ['家庭折舊', r.depHH]].filter(([, x]) => +x);
-     return `<label class="field">家庭總預算（自動計算）<input class="inp num" value="${esc(yen(m.budgetTotal))}" readonly tabindex="-1" style="background:var(--panel)"><span class="note">${parts.map(([k, x]) => `${k} ${yen(x)}`).join(' ＋ ')}</span>${Math.round(+m.budgetTotal || 0) !== auto ? `<span class="note neg">存的總預算和細項合計 ${yen(auto)} 不同 <button class="btn sm ghost" id="useAuto" type="button">改用細項合計</button></span>` : ''}</label>`; })()}${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${num('hhAllot', '家庭預算外提撥', m.hhAllot)}${ME === 'L' ? num('psAllot', '個人預算外提撥', m.psAllot) : num('psAllotP', '個人預算外提撥', m.psAllotP)}${num('repay', 'Pu 本月償還', m.repay)}${ME === 'L' ? num('retain', '收入保留', m.retain) : ''}</div>
-   <section class="card" style="margin-top:20px"><h2>生活費分類預算</h2><div class="grid g4">${cats.map(c => `<label class="field"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}${r.cat[c].deficit ? ` <span class="neg">（結轉 ${yen(r.cat[c].deficit)}）</span>` : ''}</span><input class="inp num" data-cat="${esc(c)}" inputmode="decimal" value="${esc(m.cats[c] || 0)}"></label>`).join('')}</div></section>
+   <section class="card"><h2>預算編列</h2><div class="grid g4">
+    <label class="field">家庭總預算（自動）<input class="inp num" value="${esc(yen(m.budgetTotal))}" readonly tabindex="-1" style="background:var(--panel)"><span class="note">＝ 生活費 ＋ 家庭預算外</span></label>
+    ${num('lifeTotal', '生活費預算', lifeT, '＝ 共同固定支出 ＋ 生活支出')}
+    ${num('lifeSpend', '生活支出預算', spendB, `＝ 生活費 − 共同固定支出 ${yen(fixedSum)}`)}
+    ${num('hhAllot', '家庭預算外提撥', m.hhAllot, '另外存起來，不算進生活費')}</div></section>
+   <section class="card" style="margin-top:20px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">生活支出細項預算</h2><span class="note" id="catSum"></span></div>
+    <div class="grid g4">${cats.map(c => `<label class="field"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}${r.cat[c].deficit ? ` <span class="neg">（結轉 ${yen(r.cat[c].deficit)}）</span>` : ''}</span><input class="inp num" data-cat="${esc(c)}" inputmode="decimal" value="${esc(m.cats[c] || 0)}"></label>`).join('')}</div></section>
+   <section class="card" style="margin-top:20px"><h2>收入與個人提撥</h2><div class="grid g4">${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${ME === 'L' ? num('psAllot', '個人預算外提撥', m.psAllot) : num('psAllotP', '個人預算外提撥', m.psAllotP)}${num('repay', 'Pu 本月償還', m.repay)}${ME === 'L' ? num('retain', '收入保留', m.retain) : ''}</div></section>
    <div class="grid g2" style="margin-top:20px;align-items:start">
     ${listEditor('fx', m.fixed, fCols, `共同固定支出 ${yen(r.fixedTotal)}`, '＋ 新增項目')}
     ${ME === 'L' ? listEditor('pf', m.personalFixed, pCols, `個人固定支出 ${yen(r.pFixed)}`, '＋ 新增訂閱') : ''}
    </div>
    <div class="grid g2" style="margin-top:20px;align-items:start">${listEditor('adv', m.advances, aCols, '幫 Pu 代墊（加到應付累計）', '＋ 新增代墊')}
-    <section class="card"><h2>建立下個月</h2><p class="note">新月份會複製本月的總預算、分類預算、收入、提撥與兩份固定支出清單；記帳時若該月不存在也會自動建立。</p><button class="btn" id="mkNext">建立 ${mLabel(nextMk(mk))}</button>
+    <section class="card"><h2>建立下個月</h2><p class="note">新月份會複製本月的生活費、家庭預算外、細項預算、收入、提撥與兩份固定支出清單；記帳時若該月不存在也會自動建立。</p><button class="btn" id="mkNext">建立 ${mLabel(nextMk(mk))}</button>
     <h3 style="margin-top:16px">刪除這個月</h3><button class="btn ghost sm" id="delMonth" style="color:var(--red)">刪除 ${mLabel(mk)} 全部資料</button></section></div>`;
-  const LIMITED = new Set(['hhAllot', 'psAllot', 'psAllotP']); // 收入、償還不擋，只顯示警告
-  const withTotal = patch => { const cand = { ...m, ...patch, cats: { ...(m.cats || {}), ...(patch.cats || {}) } }; return { ...patch, budgetTotal: Math.round(autoBudget(cand, r)) }; };
+  const LIMITED = new Set(['lifeTotal', 'lifeSpend', 'hhAllot', 'psAllot', 'psAllotP']); // 收入、償還不擋，只顯示警告
+  const updSum = () => { // 即時顯示目前輸入的細項合計
+    const tot = [...v.querySelectorAll('[data-cat]')].reduce((s, el) => s + evalExpr(el.value), 0); const left = spendB - tot;
+    $('#catSum').innerHTML = `細項合計 <b class="num">${yen(tot)}</b> ／ 生活支出預算 ${yen(spendB)} · ${left >= 0 ? `還可分配 <b class="num">${yen(left)}</b>` : `<span class="neg">超過 ${yen(-left)}</span>`}`;
+  };
   v.querySelectorAll('[data-m]').forEach(el => el.onchange = () => { const f = el.dataset.m, val = evalExpr(el.value);
-    const patch = f === 'hhAllot' ? withTotal({ [f]: val }) : { [f]: val };
-    if (LIMITED.has(f)) { const why = budgetBlock(m, r, patch); if (why) { toast('不能這樣設：' + why); el.value = Math.round((m[f] || 0) * 100) / 100; return; } }
+    const patch = f === 'lifeSpend' ? { lifeTotal: val + fixedSum } : { [f]: val };
+    if ('lifeTotal' in patch || 'hhAllot' in patch) patch.budgetTotal = Math.round((patch.lifeTotal ?? lifeT) + (patch.hhAllot ?? (+m.hhAllot || 0)));
+    if (LIMITED.has(f)) { const why = budgetBlock(m, r, patch); if (why) { toast('不能這樣設：' + why); render(); return; } }
     Object.assign(m, patch); ch(); render(); });
-  v.querySelectorAll('[data-cat]').forEach(el => el.onchange = () => { const c = el.dataset.cat, val = evalExpr(el.value);
-    const patch = withTotal({ cats: { [c]: val } }); const why = budgetBlock(m, r, patch); if (why) { toast('不能這樣設：' + why); el.value = m.cats[c] || 0; return; }
-    m.cats[c] = val; m.budgetTotal = patch.budgetTotal; ch(); render(); });
-  const ua = $('#useAuto'); if (ua) ua.onclick = () => { m.budgetTotal = Math.round(autoBudget(m, r)); ch(); render(); toast(`總預算改為 ${yen(m.budgetTotal)}`); };
-  bindList(v, 'fx', m.fixed, fCols, () => { m.budgetTotal = Math.round(autoBudget(m, r)); ch(); render(); }, { n: '', a: 0, p: 'L' }); // 固定支出變動 → 總預算跟著變
+  v.querySelectorAll('[data-cat]').forEach(el => { el.oninput = updSum; el.onchange = () => { const c = el.dataset.cat, val = evalExpr(el.value);
+    const why = budgetBlock(m, r, { cats: { [c]: val } }); if (why) { toast('不能這樣設：' + why); el.value = m.cats[c] || 0; updSum(); return; }
+    m.cats[c] = val; ch(); render(); }; });
+  updSum();
+  bindList(v, 'fx', m.fixed, fCols, () => { ch(); render(); }, { n: '', a: 0, p: 'L' }); // 固定支出變動 → 生活支出預算跟著變（生活費不變）
   if (ME === 'L') bindList(v, 'pf', m.personalFixed, pCols, ch, { n: '', a: 0 });
   bindList(v, 'adv', m.advances, aCols, ch, { n: '', d: todayStr(), a: 0 });
   $('#mkNext').onclick = () => { const n = nextMk(mk); if (S.months[n]) { toast('已經存在'); } else { ensureMonth(n); touchMonth(n); } S.cur = n; render(); };
@@ -1584,29 +1602,25 @@ function viewMonth(v) {
 }
 
 // ================= budget limits =================
-// 1) 生活費分類預算合計 ≤ 總預算 − 共同固定支出 − 家庭預算外提撥 − 家庭分期 − 家庭折舊
-// 2) 總預算（已含家庭預算外提撥）× 自己的分攤比例 ＋ 個人預算外提撥 ≤ 自己的收入
+// 家庭總預算 ＝ 生活費 ＋ 家庭預算外；生活費 ＝ 共同固定支出 ＋ 生活支出
+// 1) 生活支出細項（飲食…）預算合計 ≤ 生活費 − 共同固定支出
+// 2) 家庭總預算 × 自己的分攤比例 ＋ 個人預算外提撥 ≤ 自己的收入
 function budgetIssues(m, r) {
   const n = v => +v || 0; const cats = settings().lifeCats;
   const life = cats.reduce((s, c) => s + n(m.cats?.[c]), 0), fixed = (m.fixed || []).reduce((s, f) => s + n(f.a), 0);
-  const room = n(m.budgetTotal) - fixed - n(m.hhAllot) - n(r?.instRepay) - n(r?.depHH);
+  const lifeT = m.lifeTotal != null ? n(m.lifeTotal) : n(m.budgetTotal) - n(m.hhAllot); const room = lifeT - fixed;
   const incL = n(m.incL), incP = n(m.incP); const sL = incL + incP ? incL / (incL + incP) : 0.5;
   const me = ME === 'P' ? { name: 'Pu', inc: incP, sh: 1 - sL, ps: n(m.psAllotP) } : { name: 'Liang', inc: incL, sh: sL, ps: n(m.psAllot) };
-  const need = n(m.budgetTotal) * me.sh + me.ps;
+  const total = lifeT + n(m.hhAllot); const need = total * me.sh + me.ps;
   const out = [];
-  if (life > room + 0.5) out.push({ k: 'life', over: life - room, msg: `生活費分類預算合計 ${yen(life)} 超過可分配的 ${yen(room)}（總預算 − 共同固定支出 − 家庭預算外提撥${n(r?.instRepay) ? ' − 分期' : ''}${n(r?.depHH) ? ' − 家庭折舊' : ''}），多了 ${yen(life - room)}` });
-  if (need > me.inc + 0.5) out.push({ k: 'inc', over: need - me.inc, msg: `${me.name}：總預算分攤 ${yen(n(m.budgetTotal) * me.sh)}（${Math.round(me.sh * 100)}%，已含家庭預算外提撥）＋ 個人預算外提撥 ${yen(me.ps)} ＝ ${yen(need)}，超過收入 ${yen(me.inc)}，多了 ${yen(need - me.inc)}` });
+  if (life > room + 0.5) out.push({ k: 'life', over: life - room, msg: `生活支出細項合計 ${yen(life)} 超過生活支出預算 ${yen(room)}（生活費 ${yen(lifeT)} − 共同固定支出 ${yen(fixed)}），多了 ${yen(life - room)}` });
+  if (need > me.inc + 0.5) out.push({ k: 'inc', over: need - me.inc, msg: `${me.name}：家庭總預算（生活費＋家庭預算外）分攤 ${yen(total * me.sh)}（${Math.round(me.sh * 100)}%）＋ 個人預算外提撥 ${yen(me.ps)} ＝ ${yen(need)}，超過收入 ${yen(me.inc)}，多了 ${yen(need - me.inc)}` });
   return { out, life, room, need, me };
-}
-// 家庭總預算＝細項合計：生活費分類預算 ＋ 共同固定支出 ＋ 家庭預算外提撥 ＋ 家庭分期 ＋ 家庭折舊
-function autoBudget(m, r) {
-  const n = v => +v || 0;
-  return settings().lifeCats.reduce((s, c) => s + n(m.cats?.[c]), 0) + (m.fixed || []).reduce((s, f) => s + n(f.a), 0) + n(m.hhAllot) + n(r?.instRepay) + n(r?.depHH);
 }
 function budgetCheckHTML(m, r) {
   const b = budgetIssues(m, r);
   if (b.out.length) return `<div class="banner" style="display:grid;gap:4px"><b>預算超出上限</b>${b.out.map(x => `<span>${esc(x.msg)}</span>`).join('')}</div>`;
-  return `<p class="note" style="margin:0 0 12px">預算檢查 ✓ 生活費分類 ${yen(b.life)} ／ 可分配 ${yen(b.room)} · ${esc(b.me.name)}：總預算分攤＋個人預算外提撥 ${yen(b.need)} ／ 收入 ${yen(b.me.inc)}</p>`;
+  return `<p class="note" style="margin:0 0 12px">預算檢查 ✓ 生活支出細項 ${yen(b.life)} ／ 生活支出預算 ${yen(b.room)} · ${esc(b.me.name)}：總預算分攤＋個人預算外提撥 ${yen(b.need)} ／ 收入 ${yen(b.me.inc)}</p>`;
 }
 // returns an error message if changing month field(s) would create or worsen a limit violation
 function budgetBlock(m, r, patch) {
