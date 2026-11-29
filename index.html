@@ -352,7 +352,7 @@ const payerName = p => ({ L: 'Liang', P: 'Pu', S: ME === 'L' ? '自付' : 'Liang
 const visibleTx = t => !(ME === 'L' && t.p === 'Q' && t.by !== 'L') && !(ME === 'P' && t.p === 'S' && t.by !== 'P'); // 代墊紀錄兩人都看得到
 const NM = { L: 'Liang', P: 'Pu', S: 'Liang', Q: 'Pu' };
 const txPayer = t => t.c === '還款' ? `${NM[t.p]} 還 ${t.p === 'P' ? 'Liang' : 'Pu'}` : t.by ? `${NM[t.by]} 幫 ${NM[t.p]} 付` : payerName(t.p);
-const isSpecialPay = t => t.c === '還款' || !!t.by;
+const isSpecialPay = t => t.c === '還款' || !!t.by || !!t.st || !!t.wo;
 const isShared = t => t.p === 'L' || t.p === 'P';
 const LIANG_ONLY = new Set(['cash']);
 function hideCols(table, idxs) { if (!table) return; for (const row of table.rows) idxs.slice().sort((x, y) => y - x).forEach(i => row.cells[i] && row.cells[i].remove()); }
@@ -969,7 +969,7 @@ function projStats(id) {
   const settled = rb.filter(t => t.a < 0 && !t.wo).reduce((s, t) => s - t.a, 0);
   const wo = rb.filter(t => t.wo).reduce((s, t) => s - t.a, 0);
   const total = tx.filter(t => t.c !== '報帳').reduce((s, t) => s + t.a, 0);
-  const by = { L: { paid: 0, got: 0 }, P: { paid: 0, got: 0 } };
+  const by = { L: { paid: 0, got: 0 }, P: { paid: 0, got: 0 }, S: { paid: 0, got: 0 }, Q: { paid: 0, got: 0 } };
   for (const t of rb) if (by[t.p] && !t.wo) { if (t.a > 0) by[t.p].paid += t.a; else by[t.p].got -= t.a; }
   return { tx, items, spent, settled, wo, open: spent - settled - wo, total, by };
 }
@@ -1014,40 +1014,53 @@ function subsetMatch(items, target) { // pick items whose amounts add up exactly
 }
 function settleModal(p, res) {
   const st = projStats(p.id); const joint = !!p.joint; const open = st.items.filter(t => !t.sd);
-  const own = open.filter(t => t.p === 'S' || t.p === 'Q').reduce((s, t) => s + t.a, 0), shared = open.filter(t => t.p === 'L' || t.p === 'P').reduce((s, t) => s + t.a, 0);
+  const isSelf = t => t.p === 'S' || t.p === 'Q';           // 自付項目：共同報帳裡也不平分，入帳的錢歸本人
+  const own = open.filter(isSelf).reduce((s, t) => s + t.a, 0), shared = open.filter(t => !isSelf(t)).reduce((s, t) => s + t.a, 0);
   let payer = joint ? (ME === 'P' ? 'P' : 'L') : own > shared ? MYSELF() : (ME === 'P' ? 'P' : 'L'); let mode = 'keep'; let amtEdited = !!res.amount;
   const lines = (res.lines || []).filter(l => +l.amount);
   const appr = {}; const pick = new Set();
   for (const l of lines) if (l.matchId && open.some(t => t.id === l.matchId)) { appr[l.matchId] = (appr[l.matchId] || 0) + Math.round(l.amount); pick.add(l.matchId); }
   if (!pick.size && res.amount) (subsetMatch(open, res.amount) || []).forEach(id => pick.add(id));
   const payBtns = (joint ? payers().slice(0, 2) : payers()).map(([k, t]) => `<button data-p="${k}" aria-pressed="${payer === k}">${t}</button>`).join('');
+  const tagOf = t => joint && isSelf(t) ? ' <span class="pill x">自付</span>' : '';
   modal(`<h2 style="margin:0">銷賬：${esc(p.name)}</h2>
    ${res.err ? `<p class="note neg" style="margin:0">${esc(res.err)}</p>` : ''}${res.title ? `<p class="note" style="margin:0">辨識結果：${esc(res.title)}${res.kind ? '（' + esc(res.kind) + '）' : ''}</p>` : ''}
-   <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b>${joint ? ' · 共同報帳：兩人平分' : ''}</p>
+   <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b>${joint ? ' · 共同報帳：共同項目兩人平分，自付項目歸本人' : ''}</p>
    <div><div class="note" style="margin-bottom:4px">這次銷掉哪些項目？（核准金額可改）</div>
-    ${open.length ? `<table style="font-size:14px"><tbody>${open.map(t => `<tr><td style="width:28px"><input type="checkbox" data-it="${esc(t.id)}" ${pick.has(t.id) ? 'checked' : ''} aria-label="選取"></td><td>${esc(t.n || '（無備註）')}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(payerName(t.p))} · 代墊 ${yen(t.a)}</span></td><td style="width:120px"><input class="cell r" data-ap="${esc(t.id)}" inputmode="decimal" value="${esc(appr[t.id] ?? Math.round(t.a))}" aria-label="核准金額"></td></tr>`).join('')}</tbody></table>` : '<p class="note">沒有未銷的項目，這次會記成一筆整體入帳。</p>'}
+    ${open.length ? `<table style="font-size:14px"><tbody>${open.map(t => `<tr><td style="width:28px"><input type="checkbox" data-it="${esc(t.id)}" ${pick.has(t.id) ? 'checked' : ''} aria-label="選取"></td><td>${esc(t.n || '（無備註）')}${tagOf(t)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(txPayer(t))} · 代墊 ${yen(t.a)}</span></td><td style="width:120px"><input class="cell r" data-ap="${esc(t.id)}" inputmode="decimal" value="${esc(appr[t.id] ?? Math.round(t.a))}" aria-label="核准金額"></td></tr>`).join('')}</tbody></table>` : '<p class="note">沒有未銷的項目，這次會記成一筆整體入帳。</p>'}
     ${lines.length ? `<details><summary class="note">辨識到的精算明細（${lines.length} 項）</summary><table style="font-size:13px"><tbody>${lines.map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${yen(l.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}</div>
    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><label class="field">這次入帳金額（日圓）<input class="inp num" id="sA" inputmode="decimal" value="${esc(res.amount ? Math.round(res.amount) : '')}"></label><label class="field">入帳日期<input class="inp" type="date" id="sD" value="${esc(/^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : todayStr())}"></label></div>
-   <div><div class="note" style="margin-bottom:4px">入帳到誰的帳戶${joint ? '（共同報帳不論誰收到都會平分）' : '（和代墊時的付款人一致，才會扣到對的報帳餘額）'}</div><div class="seg" style="grid-template-columns:repeat(${joint ? 2 : 3},minmax(0,1fr))">${payBtns}</div></div>
+   <div><div class="note" style="margin-bottom:4px">${joint ? '共同項目的入帳到誰的帳戶（不論誰收到都平分；自付項目的錢自動歸本人）' : '入帳到誰的帳戶（和代墊時的付款人一致，才會扣到對的報帳餘額）'}</div><div class="seg" style="grid-template-columns:repeat(${joint ? 2 : 3},minmax(0,1fr))">${payBtns}</div></div>
    <div id="sAfter" class="panel" style="display:grid;gap:8px"></div>
    ${res.fileId ? `<a href="${driveUrl(res.fileId)}" target="_blank" rel="noopener" class="note">查看上傳的資料（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:flex-end;margin:0"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="sOk">確認銷賬</button></div>`, b => {
     b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { payer = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     const lifeOpts = [...settings().lifeCats, '預算外'].map(c => `<option ${c === '其他' ? 'selected' : ''}>${esc(c)}</option>`).join('');
     const chosen = () => open.filter(t => b.querySelector(`[data-it="${t.id}"]`)?.checked).map(t => ({ t, ap: evalExpr(b.querySelector(`[data-ap="${t.id}"]`).value) }));
+    // 把這次入帳分成「共同」與各人的「自付」幾份：依核准金額比例分配
+    const plan = () => {
+      const ch = chosen(); const amt = evalExpr(b.querySelector('#sA').value);
+      const key = x => joint && isSelf(x.t) ? x.t.p : 'J';
+      const groups = {}; for (const x of ch) (groups[key(x)] = groups[key(x)] || []).push(x);
+      if (!ch.length) groups.J = [];
+      const apAll = ch.reduce((s, x) => s + x.ap, 0); const ks = Object.keys(groups).sort((a, b) => (a === 'J') - (b === 'J'));
+      let rest = amt; const parts = ks.map((k, i) => { const g = groups[k]; const ap = g.reduce((s, x) => s + x.ap, 0); const part = i === ks.length - 1 ? rest : Math.round(apAll ? amt * ap / apAll : 0); rest -= part;
+        return { k, items: g, part, cost: g.reduce((s, x) => s + x.t.a, 0) }; });
+      return { ch, amt, parts };
+    };
     const after = () => {
       const ch = chosen(); const amtEl = b.querySelector('#sA');
       if (!amtEdited && ch.length) amtEl.value = ch.reduce((s, x) => s + x.ap, 0);
-      const amt = evalExpr(amtEl.value); const itemSum = ch.reduce((s, x) => s + x.t.a, 0);
-      const gap = ch.length ? Math.round(itemSum - amt) : 0; // 選取項目的代墊 − 這次入帳
-      const left = Math.round(st.open - amt); const box = b.querySelector('#sAfter');
-      const allDone = ch.length === open.length;
-      let h = `<div>${ch.length ? `銷掉 ${ch.length} 項，代墊 ${yen(itemSum)}，入帳 ${yen(amt)}` : `入帳 ${yen(amt)}（未指定項目）`} · 銷賬後專案未銷 <b class="num">${yen(left)}</b></div>`;
+      const { amt, parts } = plan(); const left = Math.round(st.open - amt); const box = b.querySelector('#sAfter');
+      const gap = parts.reduce((s, x) => s + (x.items.length ? Math.max(0, Math.round(x.cost - x.part)) : 0), 0);
+      const name = k => k === 'J' ? (joint ? '共同（平分）' : '入帳') : k === 'S' ? 'Liang 自付' : 'Pu 自付';
+      let h = `<div>${ch.length ? `銷掉 ${ch.length} 項，代墊 ${yen(ch.reduce((s, x) => s + x.t.a, 0))}，入帳 ${yen(amt)}` : `入帳 ${yen(amt)}（未指定項目）`} · 銷賬後專案未銷 <b class="num">${yen(left)}</b></div>`;
+      if (parts.length > 1) h += `<div class="note">入帳分配：${parts.map(x => `${name(x.k)} ${yen(x.part)}`).join('、')}</div>`;
       if (gap > 0) h += `<div>這些項目少入帳 <b class="num">${yen(gap)}</b>：</div>
          <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="sm" value="keep" ${mode === 'keep' ? 'checked' : ''}>保留未銷（之後還會再入帳）</label>
-         <label style="display:flex;gap:8px;align-items:baseline"><input type="radio" name="sm" value="wo" ${mode === 'wo' ? 'checked' : ''}><span>差額轉成${joint ? '支出（兩人各自付一半）' : '自付支出'}，分類 <select class="inp" id="sCat" style="width:auto;min-height:32px;display:inline-block">${lifeOpts}</select></span></label>`;
-      else if (gap < 0) h += `<div class="note">入帳比選取項目的代墊多 ${yen(-gap)}。</div>`;
-      if (allDone || left <= 0) h += `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sClose" ${allDone && (left - (mode === 'wo' && gap > 0 ? gap : 0)) <= 0 ? 'checked' : ''}>專案結案</label>`;
+         <label style="display:flex;gap:8px;align-items:baseline"><input type="radio" name="sm" value="wo" ${mode === 'wo' ? 'checked' : ''}><span>差額轉成支出${joint ? '（共同部分兩人各付一半，自付部分本人負擔）' : '（自付）'}，分類 <select class="inp" id="sCat" style="width:auto;min-height:32px;display:inline-block">${lifeOpts}</select></span></label>`;
+      const allDone = ch.length === open.length;
+      if (allDone || left <= 0) h += `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sClose" ${allDone && (left - (mode === 'wo' ? gap : 0)) <= 0 ? 'checked' : ''}>專案結案</label>`;
       box.innerHTML = h;
       box.querySelectorAll('[name=sm]').forEach(r => r.onchange = () => { mode = r.value; after(); });
     };
@@ -1055,19 +1068,25 @@ function settleModal(p, res) {
     b.querySelector('#sA').oninput = () => { amtEdited = true; after(); };
     after();
     b.querySelector('#sOk').onclick = () => {
-      const amt = evalExpr(b.querySelector('#sA').value); if (!(amt > 0)) { toast('請輸入入帳金額'); return; }
-      const ch = chosen(); const d = b.querySelector('#sD').value || todayStr(); const mk = mkOf(d); const m = ensureMonth(mk);
-      const sid = uid(); const touched = new Set([mk]);
-      m.tx.push({ id: sid, d, c: '報帳', a: -amt, n: '銷賬' + (res.title ? '：' + res.title : '') + (ch.length ? `（${ch.length} 項）` : ''), p: payer, pj: p.id, st: 1, sx: ch.map(x => x.t.id), ...(res.fileId ? { r: res.fileId } : {}) });
-      for (const x of ch) { const f = findTx(x.t.mk, x.t.id); if (f) { f.t.sd = sid; f.t.sa = x.ap; touched.add(x.t.mk); } }
-      const gap = ch.length ? Math.round(ch.reduce((s, x) => s + x.t.a, 0) - amt) : 0; let msg = `已銷賬 ${yen(amt)}${ch.length ? `，${ch.length} 項` : ''}`;
-      if (gap > 0 && mode === 'wo') {
-        const cat = b.querySelector('#sCat')?.value || '其他';
-        m.tx.push({ id: uid(), d, c: '報帳', a: -gap, n: '差額轉支出', p: payer, pj: p.id, wo: 1, ws: sid });
-        if (joint) { const h1 = Math.round(gap / 2); m.tx.push({ id: uid(), d, c: cat, a: h1, n: `${p.name} 報帳差額（一半）`, p: 'S', pj: p.id, ws: sid }, { id: uid(), d, c: cat, a: gap - h1, n: `${p.name} 報帳差額（一半）`, p: 'Q', pj: p.id, ws: sid }); }
-        else m.tx.push({ id: uid(), d, c: cat, a: gap, n: `${p.name} 報帳差額`, p: MYSELF(), pj: p.id, ws: sid });
-        msg += `，差額 ${yen(gap)} 轉為支出`;
+      const { ch, amt, parts } = plan(); if (!(amt > 0)) { toast('請輸入入帳金額'); return; }
+      const d = b.querySelector('#sD').value || todayStr(); const mk = mkOf(d); const m = ensureMonth(mk); const touched = new Set([mk]);
+      const cat = b.querySelector('#sCat')?.value || '其他'; let woSum = 0;
+      for (const x of parts) {
+        if (!x.part && !x.items.length) continue;
+        const who = x.k === 'J' ? payer : x.k;                                  // 自付部分入帳到本人（S＝Liang、Q＝Pu）
+        const sid = uid();
+        m.tx.push({ id: sid, d, c: '報帳', a: -x.part, n: '銷賬' + (res.title ? '：' + res.title : '') + (x.items.length ? `（${x.items.length} 項${x.k !== 'J' ? '，自付' : ''}）` : ''), p: who, pj: p.id, st: 1, sx: x.items.map(y => y.t.id), ...(res.fileId ? { r: res.fileId } : {}) });
+        for (const y of x.items) { const f = findTx(y.t.mk, y.t.id); if (f) { f.t.sd = sid; f.t.sa = y.ap; touched.add(y.t.mk); } }
+        const gap = x.items.length ? Math.round(x.cost - x.part) : 0;
+        if (gap > 0 && mode === 'wo') {
+          woSum += gap;
+          m.tx.push({ id: uid(), d, c: '報帳', a: -gap, n: '差額轉支出', p: who, pj: p.id, wo: 1, ws: sid });
+          if (x.k === 'J' && joint) { const h1 = Math.round(gap / 2); m.tx.push({ id: uid(), d, c: cat, a: h1, n: `${p.name} 報帳差額（一半）`, p: 'S', pj: p.id, ws: sid }, { id: uid(), d, c: cat, a: gap - h1, n: `${p.name} 報帳差額（一半）`, p: 'Q', pj: p.id, ws: sid }); }
+          else m.tx.push({ id: uid(), d, c: cat, a: gap, n: `${p.name} 報帳差額`, p: x.k === 'J' ? MYSELF() : x.k, pj: p.id, ws: sid });
+        }
       }
+      let msg = `已銷賬 ${yen(amt)}${ch.length ? `，${ch.length} 項` : ''}${parts.length > 1 ? '（共同與自付分開記）' : ''}`;
+      if (woSum) msg += `，差額 ${yen(woSum)} 轉為支出`;
       if (b.querySelector('#sClose')?.checked) { p.closed = true; msg += '，已結案'; }
       touched.forEach(k => touchMonth(k)); touchMeta('proj'); closeModal(); toast(msg); render();
     };
@@ -1103,7 +1122,7 @@ function viewProjDetail(v, p) {
     return `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} ${tag}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(t.c)}${t.st ? ' · 銷賬' : ''}${t.wo ? ' · 差額轉支出' : ''}${t.r ? ' · 有附件' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`; };
   const openItems = st.items.filter(t => !t.sd), doneItems = st.items.filter(t => t.sd), others = st.tx.filter(t => !(t.c === '報帳' && t.a > 0));
   const jt = joint ? (() => { const L = st.by.L, P = st.by.P; const net = (L.paid - L.got) - (P.paid - P.got); return `<section class="panel" style="margin:0 0 16px;display:grid;gap:6px"><h3 style="margin:0">共同報帳：兩人平分</h3><table style="font-size:14px"><thead><tr><th></th><th class="r">代墊</th><th class="r">收到銷賬</th><th class="r">淨支出</th></tr></thead><tbody>
-     <tr><td>Liang</td><td class="r num">${yen(L.paid)}</td><td class="r num">${yen(L.got)}</td><td class="r num">${yen(L.paid - L.got)}</td></tr><tr><td>Pu</td><td class="r num">${yen(P.paid)}</td><td class="r num">${yen(P.got)}</td><td class="r num">${yen(P.paid - P.got)}</td></tr></tbody></table>
+     <tr><td>Liang</td><td class="r num">${yen(L.paid)}</td><td class="r num">${yen(L.got)}</td><td class="r num">${yen(L.paid - L.got)}</td></tr><tr><td>Pu</td><td class="r num">${yen(P.paid)}</td><td class="r num">${yen(P.got)}</td><td class="r num">${yen(P.paid - P.got)}</td></tr>${[['S', 'Liang 自付項目'], ['Q', 'Pu 自付項目']].filter(([k]) => st.by[k].paid || st.by[k].got).map(([k, n]) => `<tr class="mute"><td>${n}（不平分）</td><td class="r num">${yen(st.by[k].paid)}</td><td class="r num">${yen(st.by[k].got)}</td><td class="r num">${yen(st.by[k].paid - st.by[k].got)}</td></tr>`).join('')}</tbody></table>
      <div class="note">平分後：${Math.abs(net) < 1 ? '兩人已經扯平' : net > 0 ? `Pu 應補 Liang <b>${yen(net / 2)}</b>` : `Liang 應補 Pu <b>${yen(-net / 2)}</b>`}（已自動算進「分攤結算」）</div></section>`; })() : '';
   v.innerHTML = `<button class="btn ghost sm" id="pjBack">‹ 所有專案</button>
    <div class="toolbar" style="margin-top:12px;align-items:center"><input class="inp" id="pjName" value="${esc(p.name)}" aria-label="專案名稱" style="font:600 clamp(22px,3vw,32px)/1.2 var(--serif);flex:1;min-width:200px;border-color:transparent;padding-left:0"><span class="pill ${p.type}">${r ? (joint ? '共同報帳' : '個人報帳') : '一般專案'}</span>${p.closed ? '<span class="pill x">已結案</span>' : ''}</div>
@@ -1174,7 +1193,6 @@ function viewAdd(v) {
   if (!D.cur) D.cur = 'JPY';
   if (D.cur !== 'JPY') fxKick(D.cur, D.d);
   if (D.pj && (!projOf(D.pj) || projOf(D.pj).closed)) { D.pj = ''; ls.set('kk.pj', ''); }
-  if (isJointProj(D.pj) && (D.p === 'S' || D.p === 'Q')) D.p = ME === 'P' ? 'P' : 'L'; // 共同報帳只有 Liang 付／Pu 付
   if (!['n', 'adv', 'rep'].includes(D.mode)) D.mode = 'n';
   const OTHER = ME === 'P' ? 'Liang' : 'Pu', MEN = ME === 'P' ? 'Pu' : 'Liang';
   if (!D.rdir) D.rdir = ME === 'P' ? 'P' : 'P'; // 還款預設 Pu 還 Liang
@@ -1192,7 +1210,7 @@ function viewAdd(v) {
    <div class="chips" role="group" aria-label="記帳類型">${[['n', '一般'], ['adv', `幫 ${OTHER} 代墊`], ['rep', '還款']].map(([k, t]) => `<button class="chip" data-mode="${k}" aria-pressed="${D.mode === k}">${t}</button>`).join('')}</div>
    ${D.mode === 'rep' ? `<div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))" role="group" aria-label="誰還誰">${[['P', 'Pu 還 Liang'], ['L', 'Liang 還 Pu']].map(([k, t]) => `<button data-rdir="${k}" aria-pressed="${D.rdir === k}">${t}</button>`).join('')}</div>` : ''}
    <div class="cats" role="group" aria-label="分類" ${D.mode === 'rep' ? 'hidden' : ''}>${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
-   <div class="seg" role="group" aria-label="付款人" ${D.mode !== 'n' ? 'hidden' : ''} ${isJointProj(D.pj) ? 'style="grid-template-columns:repeat(2,minmax(0,1fr))"' : ''}>${(isJointProj(D.pj) ? payers().slice(0, 2) : payers()).map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
+   <div class="seg" role="group" aria-label="付款人" ${D.mode !== 'n' ? 'hidden' : ''} >${payers().map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${isJointProj(D.pj) && k === MYSELF() ? '自付（不平分）' : t}</button>`).join('')}</div>
    <select class="projsel ${D.pj ? 'on' : ''}" id="dProj" ${D.mode === 'rep' ? 'hidden' : ''} aria-label="專案">${projOpts(D.pj, { add: true })}</select>
    <div class="chips">
      <button class="chip" data-day="${todayStr()}" aria-pressed="${D.d === todayStr()}">今天</button>
@@ -1203,7 +1221,7 @@ function viewAdd(v) {
    <div class="chips sugg" id="sugg">${noteSuggest(D.c).map(n => `<button class="chip" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div>
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
    <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
-   <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的自付支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分' : D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
+   <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的自付支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? (D.p === MYSELF() ? '共同報帳裡的自付項目：只算自己的個人報帳，不和對方平分，銷賬的錢也歸自己' : '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分') : D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
    ${receiptPanel()}
    <h3 style="margin-top:8px">最近新增 <span class="mute" style="font-weight:400">· 點一筆可修改</span></h3>
@@ -1405,7 +1423,7 @@ function editTxModal(mk, id) {
    <div class="grid" style="grid-template-columns:7.5em minmax(0,1fr);gap:8px"><label class="field">幣別<select id="eCur">${curOpts(t.cur || 'JPY')}</select></label><label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.cur ? t.fa : t.a)}"></label></div>
    <div id="eFxBox" class="grid" style="gap:4px" ${t.cur ? '' : 'hidden'}><label class="field"><span id="eFxL"></span><input id="eFx" inputmode="decimal" value="${esc(t.fx || '')}"></label><div class="note" id="eYen"></div><div class="note" id="eFxOffer"></div></div>
    <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
-   ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : '代墊：對方全額要還'}）</p>` : `<div class="seg" id="eP">${payers().map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
+   ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : t.st ? '銷賬入帳，付款人由銷賬決定' : t.wo ? '差額轉支出' : '代墊：對方全額要還'}）</p>` : `<div class="seg" id="eP">${payers().map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
    ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
     let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
