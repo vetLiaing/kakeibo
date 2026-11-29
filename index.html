@@ -157,6 +157,15 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
  .bars .row{grid-template-columns:5.2em minmax(0,1fr) 6.5em}.bars .row>span:first-child{white-space:nowrap;font-size:14px}
 }
+/* projects */
+.projcard{border:0;text-align:left;display:grid;gap:6px;cursor:pointer;width:100%;font:inherit;color:inherit}
+.projcard:hover{outline:1px solid var(--line)}
+.projcard .nm{font:600 18px/1.25 var(--serif)}
+.projcard .row{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
+.projcard .row b{color:var(--ink);font-family:var(--serif);font-size:15px}
+select.projsel{border:1px solid var(--line);background:var(--bg);border-radius:10px;min-height:40px;padding:0 10px;font-size:15px;width:100%}
+select.projsel.on{border-color:var(--red);color:var(--red);font-weight:700}
+.pill.r{background:color-mix(in srgb,var(--c3) 22%,transparent)}.pill.g{background:color-mix(in srgb,var(--c6) 18%,transparent)}.pill.x{background:var(--panel);color:var(--mute)}
 /* currencies */
 .amount select.cur{border:1px solid var(--line);background:var(--bg);border-radius:8px;height:40px;padding:0 6px;font:600 16px var(--sans);align-self:center;color:var(--mute);flex:none}
 .amount select.cur.fx{border-color:var(--red);color:var(--red)}
@@ -327,8 +336,8 @@ function hideCols(table, idxs) { if (!table) return; for (const row of table.row
 const S = {
   db: null, months: {}, meta: { settings: null, cash: null, assets: null, reimb: null },
   loaded: false, cur: null, view: null, local: false,
-  ledger: { q: '', cat: '', payer: '', scope: 'month', sort: 'd', dir: -1 },
-  draft: { expr: '', c: '飲食', p: ls.get('kk.payer', ls.get('kk.me', 'L') === 'P' ? 'P' : 'L'), d: todayStr(), n: '', cur: ls.get('kk.cur', 'JPY') },
+  ledger: { q: '', cat: '', payer: '', proj: '', scope: 'month', sort: 'd', dir: -1 }, projSel: null,
+  draft: { expr: '', c: '飲食', p: ls.get('kk.payer', ls.get('kk.me', 'L') === 'P' ? 'P' : 'L'), d: todayStr(), n: '', cur: ls.get('kk.cur', 'JPY'), pj: ls.get('kk.pj', '') },
 };
 const DEFAULT_SETTINGS = { opening: { hh: 0, ps: 0, jr: 0, pr: 0, pu: 0 }, lifeCats: ['飲食', '生活用品', '交通', '育樂', '其他'], specialCats: ['預算外', '報帳'], names: { L: 'Liang', P: 'Pu', S: '自付' } };
 const settings = () => S.meta.settings || DEFAULT_SETTINGS;
@@ -370,6 +379,7 @@ function mergeDoc(p, local, server) {
     for (const t of server.tx || []) map.set(t.id, t); for (const t of local.tx || []) map.set(t.id, t);
     return { ...server, ...local, del: [...del], tx: [...map.values()].filter(t => !del.has(t.id)) };
   }
+  if (p === 'meta/proj') { const map = new Map(); for (const x of server.list || []) map.set(x.id, x); for (const x of local.list || []) map.set(x.id, x); return { ...server, ...local, list: [...map.values()] }; }
   if (p === 'meta/fx') { // per-day rate tables: the first one saved for a day wins, except rates set by hand on this device
     const days = { ...(local.days || {}) };
     for (const [d, sv] of Object.entries(server.days || {})) {
@@ -419,7 +429,7 @@ async function syncNow(round = 0) {
   } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
   finally {
     syncing = false; saveLocal();
-    if (changed) { fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
+    if (changed) { migrateReimb(); fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
     updSync();
     if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
     if (!SY.err && typeof processReceipts === 'function') processReceipts();
@@ -429,6 +439,7 @@ async function syncNow(round = 0) {
 function connect() {
   const L = ls.get(LS_DATA, null);
   if (L) { S.months = L.months || {}; Object.assign(S.meta, L.meta || {}); }
+  migrateReimb();
   S.loaded = true; boot(); updSync();
   try { navigator.storage?.persist?.(); } catch { }
   addEventListener('online', () => { syncNow(); fxFillPending(); });
@@ -587,6 +598,7 @@ const VIEWS = [
   { id: 'overview', t: '月總覽', i: 'M4 19V9m6 10V5m6 14v-7m4 7H2' },
   { id: 'ledger', t: '明細', i: 'M4 6h16M4 12h16M4 18h10' },
   { id: 'analysis', t: '年度分析', i: 'M3 17l6-6 4 4 8-8M15 7h6v6' },
+  { id: 'proj', t: '專案與報帳', i: 'M3 6h6l2 2h10v11H3z' },
   { id: 'month', t: '預算與固定支出', i: 'M4 4h16v16H4zM4 9h16M9 4v16' },
   { id: 'split', t: '分攤結算', i: 'M7 7h10M7 17h10M12 3v18' },
   { id: 'funds', t: '基金與報帳', i: 'M4 7h16v12H4zM8 7V5h8v2' },
@@ -704,7 +716,7 @@ function render() {
   if (!S.loaded) { v.innerHTML = '<p class="mute">載入中…</p>'; return; }
   if (!monthKeys().length && S.view !== 'settings') { v.innerHTML = storageBanner() + importView(); bindImport(); return; }
   const banner = storageBanner();
-  const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, month: viewMonth, split: viewSplit, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
+  const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, proj: viewProj, month: viewMonth, split: viewSplit, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
   v.innerHTML = ''; fn(v); if (banner) v.insertAdjacentHTML('afterbegin', banner);
 }
 let softT;
@@ -733,7 +745,7 @@ function applyImport(d) {
   if (!d || !d.months) throw new Error('JSON 裡沒有 months');
   for (const k of monthKeys()) if (!d.months[k]) removeMonthDoc(k);
   S.months = {}; for (const [k, m] of Object.entries(d.months)) { S.months[k] = { ...m, del: m.del || [] }; persist('m', k); }
-  for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
+  for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx', 'proj']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
   recompute(); S.cur = mkOf(todayStr()) in S.months ? mkOf(todayStr()) : monthKeys().slice(-1)[0];
   toast(`已匯入 ${monthKeys().length} 個月`); render(); syncNow();
 }
@@ -830,7 +842,7 @@ async function queueReceipt(files) {
     toast('處理照片…');
     const b64s = []; for (const f of files) b64s.push(await shrinkImage(f, files.length > 1 ? 1800 : 1600));
     const thumb = await backupImage(files).catch(() => null);
-    const it = { id: uid(), created: Date.now(), d: todayStr(), b64: b64s[0], b64s, thumb, payer: S.draft.p, status: 'pending', err: '' };
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64: b64s[0], b64s, thumb, payer: S.draft.p, pj: S.draft.pj || '', status: 'pending', err: '' };
     await rqPut(it); await rqRefresh();
     if (!SY.url || !SY.token) toast('收據已暫存。到「設定 → 同步」設定後才能辨識');
     else if (!navigator.onLine) toast('收據已暫存，連上網路後自動辨識');
@@ -878,6 +890,8 @@ async function addFromReceipt(it, res) {
   if (cur !== 'JPY') { await ensureRates(d, cur, true); rate = rateFor(cur, d); if (!rate) throw new Error(`查不到 ${mdOf(fxDate(d))} 的 ${cur} 匯率（可手動輸入後重試）`); }
   let parts = (res.splits || []).filter(s => +s.amount > 0).map(s => ({ c: cats.includes(s.category) ? s.category : fb, a: +s.amount, rates: s.rates || [], items: s.items || [] }));
   if (!parts.length) parts = [{ c: cats.includes(res.category) ? res.category : fb, a, rates: [], items: res.items || [] }];
+  const pj = projOf(it.pj) ? it.pj : '';
+  if (isReimbProj(pj)) parts = [{ c: '報帳', a: parts.reduce((s, x) => s + x.a, 0), rates: [], items: parts.flatMap(x => x.items).slice(0, 5) }]; // 報帳專案：整張收據記成一筆
   const multi = parts.length > 1;
   const mk = mkOf(d); const m = ensureMonth(mk); const added = [];
   for (const p of parts) {
@@ -886,6 +900,7 @@ async function addFromReceipt(it, res) {
     if (multi && p.rates.length) n += `（${p.rates.join('/')}%）`;
     const fa = Math.round(p.a * 100) / 100;
     const t = { id: uid(), d, c: p.c, a: rate ? Math.round(fa * rate.fx) : fa, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+    if (pj) t.pj = pj;
     if (rate) fxStamp(t, cur, fa, rate);
     if (p.rates.length === 1) t.tax = p.rates[0];
     m.tx.push(t); added.push(t);
@@ -907,6 +922,181 @@ function bindReceiptPanel(root) {
 }
 rqRefresh().then(() => { if (RQ.items.length) softRender(); });
 
+// ================= projects: 一般專案 = 標籤加總；報帳專案 = 代墊後可銷賬 =================
+// tx.pj = project id. 報帳專案的紀錄分類固定為「報帳」：代墊為正，銷賬（入帳）為負，餘額就是未銷金額。
+const projList = () => (S.meta.proj && S.meta.proj.list) || [];
+const projOf = id => id ? projList().find(p => p.id === id) || null : null;
+const projName = id => projOf(id)?.name || '';
+const isReimbProj = id => projOf(id)?.type === 'r';
+function projOpts(sel, opt = {}) {
+  const ps = projList().filter(p => !p.closed || p.id === sel);
+  return `<option value="">${esc(opt.none || '不指定專案')}</option>` + ps.map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}${p.type === 'r' ? '（報帳）' : ''}${p.closed ? '（已結案）' : ''}</option>`).join('') + (opt.add ? '<option value="__new">＋ 新增專案…</option>' : '');
+}
+function migrateReimb() { // the old 報帳資料 groups become 報帳專案 (same ids, so two devices never duplicate them)
+  if (S.meta.proj || !S.meta.reimb?.events?.length) return;
+  S.meta.proj = { list: S.meta.reimb.events.map(e => ({ id: e.id, name: e.name, type: 'r', created: todayStr() })) }; persist('x', 'proj');
+}
+function projTx(id) { const out = []; for (const k of monthKeys()) for (const t of S.months[k].tx || []) if (t.pj === id && visibleTx(t)) out.push({ ...t, mk: k }); return out.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0); }
+function projStats(id) {
+  const tx = projTx(id); const rb = tx.filter(t => t.c === '報帳');
+  const spent = rb.filter(t => t.a > 0).reduce((s, t) => s + t.a, 0);
+  const settled = rb.filter(t => t.a < 0 && !t.wo).reduce((s, t) => s - t.a, 0);
+  const wo = rb.filter(t => t.wo).reduce((s, t) => s - t.a, 0);
+  const total = tx.filter(t => t.c !== '報帳').reduce((s, t) => s + t.a, 0);
+  return { tx, spent, settled, wo, open: spent - settled - wo, total };
+}
+function unassignedReimb() { const out = []; for (const k of monthKeys()) for (const t of S.months[k].tx || []) if (t.c === '報帳' && !t.pj && visibleTx(t)) out.push({ ...t, mk: k }); return out.sort((a, b) => a.d < b.d ? 1 : -1); }
+function newProjModal(done, type) {
+  let ty = type || 'g';
+  modal(`<h2>新增專案</h2><label class="field">名稱<input class="inp" id="npN" placeholder="例如：台灣旅行 12月、2027 SfN 報帳"></label>
+   <div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))" id="npT"><button data-t="g" aria-pressed="${ty === 'g'}">一般專案</button><button data-t="r" aria-pressed="${ty === 'r'}">報帳專案</button></div>
+   <p class="note" id="npH"></p>
+   <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="npOk">建立</button></div>`, b => {
+    const hint = () => { b.querySelector('#npH').textContent = ty === 'r' ? '報帳專案：記帳時選它會自動用分類「報帳」（不計入生活費），之後可上傳精算書或入帳截圖銷賬。' : '一般專案：記帳時照常選分類，另外標上專案，專案頁可看總花費與分類明細，不影響預算。'; };
+    b.querySelectorAll('[data-t]').forEach(x => x.onclick = () => { ty = x.dataset.t; b.querySelectorAll('[data-t]').forEach(y => y.setAttribute('aria-pressed', y === x)); hint(); }); hint();
+    const n = b.querySelector('#npN'); n.focus();
+    b.querySelector('#npOk').onclick = () => { const name = n.value.trim(); if (!name) { toast('請輸入名稱'); return; }
+      S.meta.proj = S.meta.proj || { list: [] }; const p = { id: uid(), name, type: ty, created: todayStr() }; S.meta.proj.list.push(p); touchMeta('proj'); closeModal(); done && done(p.id); };
+  });
+}
+function fileB64(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(file); }); }
+
+// ---- 銷賬 ----
+async function settleUpload(p, file) {
+  if (!SY.url || !SY.token) { toast('要先在設定填好同步網址才能辨識，先手動輸入'); settleModal(p, {}); return; }
+  if (!navigator.onLine) { toast('離線中，先手動輸入'); settleModal(p, {}); return; }
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+  if (isPdf && file.size > 20e6) { toast('PDF 太大（超過 20 MB）'); return; }
+  toast('辨識銷賬資料中…');
+  try {
+    const data = isPdf ? await fileB64(file) : await shrinkImage(file, 2000, 0.85);
+    const items = projStats(p.id).tx.filter(t => t.c === '報帳' && t.a > 0).map(t => ({ id: t.id, d: t.d, n: t.n || '', a: t.a }));
+    const res = await apiLong({ op: 'settle', file: data, mime: isPdf ? 'application/pdf' : 'image/jpeg', name: file.name || '', project: p.name, items, today: todayStr() });
+    settleModal(p, res);
+  } catch (e) {
+    let err = String(e.message || e); if (err === 'unknown op') err = 'Apps Script 還是舊版，請更新 Code.gs 並重新部署（看設定說明）';
+    toast('辨識失敗：' + err); settleModal(p, { err });
+  }
+}
+function settleModal(p, res) {
+  const st = projStats(p.id); const pos = st.tx.filter(t => t.c === '報帳' && t.a > 0);
+  const own = pos.filter(t => t.p === 'S' || t.p === 'Q').reduce((s, t) => s + t.a, 0), shared = pos.filter(t => t.p === 'L' || t.p === 'P').reduce((s, t) => s + t.a, 0);
+  let payer = own > shared ? MYSELF() : (ME === 'P' ? 'P' : 'L'); let mode = 'keep';
+  const byId = Object.fromEntries(pos.map(t => [t.id, t]));
+  const lines = (res.lines || []).filter(l => +l.amount);
+  modal(`<h2>銷賬：${esc(p.name)}</h2>
+   ${res.err ? `<p class="note neg" style="margin:0">${esc(res.err)}</p>` : ''}${res.title ? `<p class="note" style="margin:0">辨識結果：${esc(res.title)}${res.kind ? '（' + esc(res.kind) + '）' : ''}</p>` : ''}
+   <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b></p>
+   <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><label class="field">銷賬金額（日圓）<input class="inp num" id="sA" inputmode="decimal" value="${esc(res.amount ? Math.round(res.amount) : '')}"></label><label class="field">入帳日期<input class="inp" type="date" id="sD" value="${esc(/^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : todayStr())}"></label></div>
+   <div><div class="note" style="margin-bottom:4px">入帳到（和代墊時的付款人一致，才會扣到對的報帳餘額）</div><div class="seg" id="sP">${payers().map(([k, t]) => `<button data-p="${k}" aria-pressed="${payer === k}">${t}</button>`).join('')}</div></div>
+   ${lines.length ? `<details open><summary class="note">精算書明細（${lines.length} 項）</summary><table style="font-size:13px"><tbody>${lines.map(l => { const m = l.matchId && byId[l.matchId];
+     return `<tr><td>${esc(l.name)}${m ? `<br><span class="mute">↔ ${esc(m.d.slice(5))} ${esc(m.n || '')} ${yen(m.a)}</span>` : ''}</td><td class="r num">${yen(l.amount)}${m && Math.round(l.amount) !== Math.round(m.a) ? `<br><span class="prov">差 ${yen(l.amount - m.a, true)}</span>` : ''}</td></tr>`; }).join('')}</tbody></table></details>` : ''}
+   <div id="sAfter" class="panel" style="display:grid;gap:8px"></div>
+   ${res.fileId ? `<a href="${driveUrl(res.fileId)}" target="_blank" rel="noopener" class="note">查看上傳的資料（Google Drive）</a>` : ''}
+   <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="sOk">確認銷賬</button></div>`, b => {
+    b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { payer = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
+    const lifeOpts = [...settings().lifeCats, '預算外'].map(c => `<option ${c === '其他' ? 'selected' : ''}>${esc(c)}</option>`).join('');
+    const after = () => {
+      const amt = evalExpr(b.querySelector('#sA').value); const left = Math.round(st.open - amt); const box = b.querySelector('#sAfter');
+      if (left > 0) {
+        box.innerHTML = `<div>銷賬後還有 <b class="num">${yen(left)}</b> 未銷：</div>
+         <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="sm" value="keep" ${mode === 'keep' ? 'checked' : ''}>保留未銷（之後還會再入帳）</label>
+         <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="radio" name="sm" value="wo" ${mode === 'wo' ? 'checked' : ''}>結案：差額 ${yen(left)} 轉成自付支出，分類 <select class="inp" id="sCat" style="width:auto;min-height:32px">${lifeOpts}</select></label>`;
+      } else {
+        if (mode === 'wo') mode = 'keep';
+        box.innerHTML = `<div>銷賬後未銷 <b class="num">${yen(left)}</b>${left < 0 ? '（入帳比代墊多）' : ''}</div><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sClose" ${left === 0 ? 'checked' : ''}>專案結案</label>`;
+      }
+      box.querySelectorAll('[name=sm]').forEach(r => r.onchange = () => { mode = r.value; });
+    };
+    b.querySelector('#sA').oninput = after; after();
+    b.querySelector('#sOk').onclick = () => {
+      const amt = evalExpr(b.querySelector('#sA').value); if (!(amt > 0)) { toast('請輸入銷賬金額'); return; }
+      const d = b.querySelector('#sD').value || todayStr(); const mk = mkOf(d); const m = ensureMonth(mk);
+      m.tx.push({ id: uid(), d, c: '報帳', a: -amt, n: '銷賬' + (res.title ? '：' + res.title : ''), p: payer, pj: p.id, st: 1, ...(res.fileId ? { r: res.fileId } : {}) });
+      const left = Math.round(st.open - amt); let msg = `已銷賬 ${yen(amt)}`;
+      if (left > 0 && mode === 'wo') {
+        const cat = b.querySelector('#sCat')?.value || '其他';
+        m.tx.push({ id: uid(), d, c: '報帳', a: -left, n: '結案：差額轉自付支出', p: payer, pj: p.id, wo: 1 });
+        m.tx.push({ id: uid(), d, c: cat, a: left, n: `${p.name} 報帳差額`, p: MYSELF(), pj: p.id });
+        p.closed = true; msg += `，差額 ${yen(left)} 轉為自付支出，已結案`;
+      } else if (left <= 0 && b.querySelector('#sClose')?.checked) { p.closed = true; msg += '，已結案'; }
+      touchMonth(mk); touchMeta('proj'); closeModal(); toast(msg); render();
+    };
+  });
+}
+// ---- project pages ----
+function viewProj(v) {
+  const p = projOf(S.projSel); if (p) return viewProjDetail(v, p);
+  S.projSel = null;
+  const ps = projList(); const open = ps.filter(x => !x.closed), done = ps.filter(x => x.closed);
+  const un = unassignedReimb(); const unSum = un.reduce((s, t) => s + t.a, 0);
+  const totOpen = ps.filter(x => x.type === 'r').reduce((s, x) => s + projStats(x.id).open, 0);
+  const card = x => { const st = projStats(x.id); const n = st.tx.length;
+    return `<button class="panel projcard" data-pj="${esc(x.id)}"><span class="nm">${esc(x.name)}</span><span><span class="pill ${x.type}">${x.type === 'r' ? '報帳' : '一般'}</span>${x.closed ? ' <span class="pill x">已結案</span>' : ''} <span class="mute" style="font-size:12px">${n} 筆</span></span>
+     ${x.type === 'r' ? `<span class="row"><span>代墊 <b>${yen(st.spent)}</b></span><span>已銷 <b>${yen(st.settled)}</b></span><span>未銷 <b class="${st.open > 0 ? 'neg' : ''}">${yen(st.open)}</b></span></span>` : `<span class="row"><span>總花費 <b>${yen(st.total)}</b></span>${n ? `<span>${esc(st.tx[0].d.slice(5))} – ${esc(st.tx[n - 1].d.slice(5))}</span>` : ''}</span>`}</button>`; };
+  v.innerHTML = `<div class="toolbar" style="justify-content:space-between"><h1 style="margin:0">專案與報帳</h1><button class="btn pri" id="pjNew">＋ 新增專案</button></div>
+   <p class="lede">報帳未銷合計 <b class="num">${yen(totOpen)}</b>。一般專案把跨分類的花費加總（例如旅行），不影響預算；報帳專案記代墊，收到款項時上傳精算書或入帳截圖銷賬。</p>
+   ${un.length ? `<div class="banner">有 ${un.length} 筆報帳紀錄還沒指定專案（合計 ${yen(unSum)}）。打開報帳專案，可以從清單把它們加進去。</div>` : ''}
+   <div class="grid g3">${open.map(card).join('') || '<p class="mute">還沒有專案</p>'}</div>
+   ${done.length ? `<details style="margin-top:20px"><summary class="note">已結案（${done.length}）</summary><div class="grid g3" style="margin-top:10px">${done.map(card).join('')}</div></details>` : ''}`;
+  $('#pjNew').onclick = () => newProjModal(id => { S.projSel = id; render(); });
+  v.querySelectorAll('[data-pj]').forEach(b => b.onclick = () => { S.projSel = b.dataset.pj; render(); window.scrollTo(0, 0); });
+}
+function viewProjDetail(v, p) {
+  const st = projStats(p.id); const r = p.type === 'r';
+  const byCat = {}; for (const t of st.tx) if (t.c !== '報帳') byCat[t.c] = (byCat[t.c] || 0) + t.a;
+  const un = r ? unassignedReimb() : [];
+  const ev = (S.meta.reimb?.events || []).find(e => e.id === p.id); const ei = ev ? S.meta.reimb.events.indexOf(ev) : -1;
+  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(t.c)}${t.st ? ' · 銷賬' : ''}${t.wo ? ' · 差額轉支出' : ''}${t.r ? ' · 有附件' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
+  v.innerHTML = `<button class="btn ghost sm" id="pjBack">‹ 所有專案</button>
+   <div class="toolbar" style="margin-top:12px;align-items:center"><input class="inp" id="pjName" value="${esc(p.name)}" aria-label="專案名稱" style="font:600 clamp(22px,3vw,32px)/1.2 var(--serif);flex:1;min-width:200px;border-color:transparent;padding-left:0"><span class="pill ${p.type}">${r ? '報帳專案' : '一般專案'}</span>${p.closed ? '<span class="pill x">已結案</span>' : ''}</div>
+   ${r ? `<div class="grid g4" style="margin:8px 0 16px">${kpi('代墊', yen(st.spent), `${st.tx.filter(t => t.c === '報帳' && t.a > 0).length} 筆`)}${kpi('已銷賬', yen(st.settled), `${st.tx.filter(t => t.st).length} 次`)}${kpi('差額轉支出', yen(st.wo), '結案時自行吸收')}${kpi('未銷', yen(st.open), st.open > 0 ? '等待入帳' : '已全部銷賬', -st.open)}</div>
+     <div class="toolbar"><label class="btn pri" style="cursor:pointer">上傳銷賬資料（PDF／截圖）<input type="file" accept="application/pdf,image/*" id="stFile" hidden></label><button class="btn" id="stManual">手動銷賬</button><button class="btn ghost" id="pjAddTx">＋ 記一筆代墊</button></div>`
+    : `<div class="grid g4" style="margin:8px 0 16px">${kpi('總花費', yen(st.total), `${st.tx.length} 筆`)}${Object.entries(byCat).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, x]) => kpi(c, yen(x), st.total ? Math.round(x / st.total * 100) + '%' : '')).join('')}</div>
+     <div class="toolbar"><button class="btn" id="pjAddTx">＋ 在這個專案記一筆</button></div>`}
+   <section class="card" style="margin-top:12px"><h2>紀錄</h2><ul class="recent">${st.tx.slice().reverse().map(row).join('') || '<li class="mute">還沒有紀錄。記帳時選這個專案，或在明細修改紀錄的專案。</li>'}</ul></section>
+   ${un.length ? `<details class="card" style="margin-top:20px"><summary><b>加入未指定專案的報帳紀錄（${un.length}）</b></summary><ul class="recent">${un.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(payerName(t.p))}</span></span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span><button class="btn sm ghost" data-link="${esc(t.mk)}|${esc(t.id)}">加入</button></li>`).join('')}</ul></details>` : ''}
+   ${ev ? `<div style="margin-top:20px"><h2>報帳清單（舊資料）</h2><div id="evs">${legacyEvHTML(ev, ei)}</div></div>` : ''}
+   <div class="toolbar" style="margin-top:28px"><button class="btn ghost" id="pjClose">${p.closed ? '重新開啟專案' : '結案'}</button><button class="btn ghost" id="pjDel" style="color:var(--red)">刪除專案</button></div>`;
+  $('#pjBack').onclick = () => { S.projSel = null; render(); };
+  $('#pjName').onchange = e => { const n = e.target.value.trim(); if (n) { p.name = n; touchMeta('proj'); } };
+  v.querySelectorAll('.card [data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
+  v.querySelectorAll('[data-link]').forEach(b => b.onclick = () => { const [mk, id] = b.dataset.link.split('|'); updateTx(mk, id, { pj: p.id }); render(); });
+  $('#pjAddTx').onclick = () => { S.draft.pj = p.id; ls.set('kk.pj', p.id); if (r) S.draft.c = '報帳'; go('add'); };
+  if (r) {
+    $('#stFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) settleUpload(p, f); };
+    $('#stManual').onclick = () => settleModal(p, {});
+  }
+  $('#pjClose').onclick = () => { p.closed = !p.closed; if (p.closed && S.draft.pj === p.id) { S.draft.pj = ''; ls.set('kk.pj', ''); } touchMeta('proj'); render(); };
+  $('#pjDel').onclick = () => ask(`刪除「${p.name}」？`, st.tx.length ? `${st.tx.length} 筆紀錄會保留，只是取消專案標記。` : '這個專案沒有紀錄。', '刪除', () => {
+    for (const t of st.tx) { const f = findTx(t.mk, t.id); if (f) delete f.t.pj; }
+    [...new Set(st.tx.map(t => t.mk))].forEach(k => touchMonth(k));
+    S.meta.proj.list = projList().filter(x => x.id !== p.id); touchMeta('proj'); if (S.draft.pj === p.id) { S.draft.pj = ''; ls.set('kk.pj', ''); }
+    S.projSel = null; render();
+  }, true);
+  if (ev) bindLegacyEv(v);
+}
+function legacyEvHTML(e, ei) { const tot = e.items.reduce((s, x) => s + (+x.a || 0), 0); return `<section class="card" data-ev="${ei}"><div class="toolbar" style="justify-content:space-between;margin:0"><input class="cell" data-evname value="${esc(e.name)}" style="font:600 18px var(--serif);max-width:70%"><span class="num">${yen(tot)}</span></div>
+     <div class="scroll"><table><thead><tr><th>品目</th><th class="r">金額</th><th>刷卡</th><th>卡片</th><th>付款人</th><th>手續</th><th>入帳</th><th></th></tr></thead><tbody>${e.items.map((it, ii) => `<tr data-it="${ii}"><td><input class="cell" data-f="n" value="${esc(it.n)}"></td><td style="width:110px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(it.a ?? '')}"></td><td style="width:100px"><input class="cell" data-f="d" value="${esc(it.d)}"></td><td style="width:70px"><input class="cell" data-f="card" value="${esc(it.card)}"></td><td style="width:70px"><input class="cell" data-f="payer" value="${esc(it.payer)}"></td><td style="width:60px"><input class="cell" data-f="status" value="${esc(it.status)}"></td><td style="width:44px;text-align:center"><input type="checkbox" data-f="done" ${it.done ? 'checked' : ''} aria-label="已入帳"></td><td style="width:36px"><button class="icon" data-rmit aria-label="刪除">✕</button></td></tr>`).join('')}</tbody></table></div>
+     <div class="toolbar" style="margin-top:6px"><button class="btn ghost sm" data-addit>＋ 品目</button><button class="btn ghost sm" data-rmev style="margin-left:auto;color:var(--red)">刪除群組</button></div></section>`; }
+function bindLegacyEv(root) {
+  const rb = S.meta.reimb; const ch = () => touchMeta('reimb');
+  const evs = root.querySelector('#evs'); if (!evs) return;
+  evs.addEventListener('change', e => {
+    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ev = rb.events[+sec.dataset.ev];
+    if (e.target.matches('[data-evname]')) { ev.name = e.target.value; ch(); return; }
+    const el = e.target.closest('[data-f]'); if (!el) return; const it = ev.items[+el.closest('tr').dataset.it];
+    const f = el.dataset.f; it[f] = f === 'done' ? el.checked : f === 'a' ? (el.value === '' ? null : evalExpr(el.value)) : el.value; ch();
+    if (f === 'a') render();
+  });
+  evs.addEventListener('click', e => {
+    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ei = +sec.dataset.ev; const ev = rb.events[ei];
+    if (e.target.closest('[data-addit]')) { ev.items.push({ id: uid(), n: '', a: null, d: '', card: '', payer: '', status: '', done: false }); ch(); render(); }
+    if (e.target.closest('[data-rmit]')) { ev.items.splice(+e.target.closest('tr').dataset.it, 1); ch(); render(); }
+    if (e.target.closest('[data-rmev]')) ask(`刪除「${ev.name}」？`, '這個報帳群組的所有品目都會刪除。', '刪除', () => { rb.events.splice(ei, 1); ch(); render(); }, true);
+  });
+}
+
 // ================= quick add =================
 function evalExpr(s) {
   if (!s) return 0; const t = s.replace(/[^0-9.+\-]/g, ''); const m = t.match(/[+\-]?[0-9.]+/g); if (!m) return 0;
@@ -920,6 +1110,7 @@ function viewAdd(v) {
   const D = S.draft; const mk = mkOf(D.d); const r = RES[mk]; const food = r?.cat['飲食'];
   if (!D.cur) D.cur = 'JPY';
   if (D.cur !== 'JPY') fxKick(D.cur, D.d);
+  if (D.pj && (!projOf(D.pj) || projOf(D.pj).closed)) { D.pj = ''; ls.set('kk.pj', ''); }
   const saveLabel = a => '記一筆 ' + (a ? (D.cur === 'JPY' ? yen(a) : fmtCur(D.cur, a)) : '');
   const todaySum = (S.months[mkOf(todayStr())]?.tx || []).filter(t => t.d === todayStr() && visibleTx(t)).reduce((s, t) => s + t.a, 0);
   const amt = evalExpr(D.expr);
@@ -933,6 +1124,7 @@ function viewAdd(v) {
    ${D.cur !== 'JPY' ? `<div class="fxline" id="fxLine">${fxLineHTML(D.cur, amt, D.d)}</div>` : ''}
    <div class="cats" role="group" aria-label="分類">${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
    <div class="seg" role="group" aria-label="付款人">${payers().map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
+   <select class="projsel ${D.pj ? 'on' : ''}" id="dProj" aria-label="專案">${projOpts(D.pj, { add: true })}</select>
    <div class="chips">
      <button class="chip" data-day="${todayStr()}" aria-pressed="${D.d === todayStr()}">今天</button>
      <button class="chip" data-day="${yest}" aria-pressed="${D.d === yest}">昨天</button>
@@ -946,10 +1138,13 @@ function viewAdd(v) {
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
    ${receiptPanel()}
    <h3 style="margin-top:8px">最近新增 <span class="mute" style="font-weight:400">· 點一筆可修改</span></h3>
-   <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
+   <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
   </div>`;
   const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = saveLabel(a); const fl = $('#fxLine'); if (fl) { fl.innerHTML = fxLineHTML(D.cur, a, D.d); bindFx(fl); } };
-  v.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { D.c = b.dataset.cat; render(); });
+  v.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { D.c = b.dataset.cat; if (D.c !== '報帳' && isReimbProj(D.pj)) { D.pj = ''; ls.set('kk.pj', ''); toast('報帳專案只能用分類「報帳」，已取消專案'); } render(); });
+  $('#dProj').onchange = e => { const val = e.target.value;
+    if (val === '__new') { e.target.value = D.pj; newProjModal(id => { D.pj = id; ls.set('kk.pj', id); if (isReimbProj(id)) D.c = '報帳'; render(); }); return; }
+    D.pj = val; ls.set('kk.pj', val); if (isReimbProj(val)) D.c = '報帳'; render(); };
   v.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { D.p = b.dataset.pay; if (D.p === 'L' || D.p === 'P') ls.set('kk.payer', D.p); render(); });
   v.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { D.d = b.dataset.day; render(); });
   $('#dDate').onchange = e => { if (e.target.value) { D.d = e.target.value; render(); } };
@@ -969,7 +1164,8 @@ function viewAdd(v) {
     let a = fa, rate = null;
     if (D.cur !== 'JPY') { rate = rateFor(D.cur, D.d); if (!rate) { toast(`還沒有 ${mdOf(fxDate(D.d))} 的 ${D.cur} 匯率，請按「手動輸入」`); return; } a = Math.round(fa * rate.fx); }
     const mk2 = mkOf(D.d); const m = ensureMonth(mk2);
-    const t = { id: uid(), d: D.d, c: D.c, a, n: D.n.trim(), p: D.p };
+    const t = { id: uid(), d: D.d, c: isReimbProj(D.pj) ? '報帳' : D.c, a, n: D.n.trim(), p: D.p };
+    if (D.pj) t.pj = D.pj;
     if (rate) fxStamp(t, D.cur, fa, rate);
     m.tx.push(t); S.cur = mk2; touchMonth(mk2);
     D.expr = ''; D.n = '';
@@ -1048,6 +1244,7 @@ function ledgerRows() {
   let rows = []; for (const k of keys) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k });
   if (L.cat) rows = rows.filter(t => t.c === L.cat);
   if (L.payer) rows = rows.filter(t => t.p === L.payer);
+  if (L.proj) rows = rows.filter(t => L.proj === '-' ? !t.pj : t.pj === L.proj);
   if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => (t.n || '').toLowerCase().includes(q) || String(t.a).includes(q) || (t.cur && (t.cur.toLowerCase().includes(q) || String(t.fa).includes(q)))); }
   const k = L.sort; rows.sort((a, b) => (a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0) * L.dir || (a.id < b.id ? 1 : -1) * L.dir * -1);
   return rows;
@@ -1076,17 +1273,19 @@ function viewLedger(v) {
      <div class="chips"><button class="chip" data-scope="month" aria-pressed="${L.scope === 'month'}">本月</button><button class="chip" data-scope="year" aria-pressed="${L.scope === 'year'}">全年</button></div>
      <select class="inp" id="fCat" style="width:auto"><option value="">全部分類</option>${allCats().map(c => `<option ${L.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
      <select class="inp" id="fPay" style="width:auto"><option value="">全部付款人</option>${payers().map(([k]) => `<option value="${k}" ${L.payer === k ? 'selected' : ''}>${payerName(k)}</option>`).join('')}</select>
+     ${projList().length ? `<select class="inp" id="fProj" style="width:auto"><option value="">全部專案</option><option value="-" ${L.proj === '-' ? 'selected' : ''}>未指定專案</option>${projList().map(p => `<option value="${esc(p.id)}" ${L.proj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
      <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
      ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}
    </div>
-   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
-    : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
+   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
+    : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}<th>專案</th>${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
     ${rows.map(t => { const r = RES[t.mk]; const sh = t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
-      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:130px"><select class="cell" data-f="pj">${projOpts(t.pj, { none: '—' })}</select></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
     </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
   $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
   $('#fPay').onchange = e => { L.payer = e.target.value; render(); };
+  const fp = $('#fProj'); if (fp) fp.onchange = e => { L.proj = e.target.value; render(); };
   let qT; $('#fQ').oninput = e => { clearTimeout(qT); qT = setTimeout(() => { L.q = e.target.value; render(); const f = $('#fQ'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 300); };
   v.querySelectorAll('[data-sort]').forEach(b => b.onclick = () => { if (L.sort === b.dataset.sort) L.dir *= -1; else { L.sort = b.dataset.sort; L.dir = b.dataset.sort === 'd' || b.dataset.sort === 'a' ? -1 : 1; } render(); });
   const tab = $('#ltab');
@@ -1096,8 +1295,9 @@ function viewLedger(v) {
       let val = el.value; const f = el.dataset.f;
       if (f === 'a') { val = evalExpr(val); if (!val && val !== 0) return; el.value = val; }
       if (f === 'd' && !val) return;
+      if (f === 'pj') { const patch = { pj: val || undefined }; if (isReimbProj(val)) patch.c = '報帳'; updateTx(mk, id, patch); render(); return; }
       updateTx(mk, id, { [f]: f === 'n' ? val.trim() : val });
-      if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[5].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
+      if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[6].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
     });
     tab.addEventListener('click', e => { const fb = e.target.closest('[data-fxtx]'); if (fb) { const [mk, id] = fb.closest('tr').dataset.k.split('|'); editTxModal(mk, id); return; } const b = e.target.closest('[data-del]'); if (b) { const [mk, id] = b.closest('tr').dataset.k.split('|'); deleteTx(mk, id); } });
   }
@@ -1106,7 +1306,7 @@ function viewLedger(v) {
     m.tx.push({ id: uid(), d, c: '飲食', a: 0, n: '', p: 'L' }); touchMonth(mk); L.sort = 'd'; L.dir = -1; L.scope = 'month'; L.q = ''; L.cat = ''; L.payer = ''; render();
     const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
   };
-  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t金額\t備註\t付款人\t原幣', ...rows.map(t => [t.d, t.c, t.a, t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : ''].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
+  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t金額\t備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, t.c, t.a, t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
   v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
 }
 function editTxModal(mk, id) {
@@ -1114,6 +1314,7 @@ function editTxModal(mk, id) {
   modal(`<h2>編輯紀錄</h2>
    <label class="field">日期<input type="date" id="eD" value="${esc(t.d)}"></label>
    <label class="field">分類<select id="eC">${allCats().map(c => `<option ${c === t.c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+   ${projList().length ? `<label class="field">專案<select id="ePj">${projOpts(t.pj)}</select></label>` : ''}
    <div class="grid" style="grid-template-columns:7.5em minmax(0,1fr);gap:8px"><label class="field">幣別<select id="eCur">${curOpts(t.cur || 'JPY')}</select></label><label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.cur ? t.fa : t.a)}"></label></div>
    <div id="eFxBox" class="grid" style="gap:4px" ${t.cur ? '' : 'hidden'}><label class="field"><span id="eFxL"></span><input id="eFx" inputmode="decimal" value="${esc(t.fx || '')}"></label><div class="note" id="eYen"></div><div class="note" id="eFxOffer"></div></div>
    <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
@@ -1129,6 +1330,7 @@ function editTxModal(mk, id) {
       const fx = parseFloat(fxIn.value), fa = evalExpr(aIn.value);
       b.querySelector('#eYen').innerHTML = fx > 0 ? `= <b class="num">${yen(Math.round(fa * fx))}</b> ${info && fx === info.fx && info.date ? `（${esc(info.date)} 的匯率${info.prov ? '，<span class="prov">暫定</span>' : ''}）` : '（手動匯率）'}` : '<span class="neg">請輸入匯率</span>';
     };
+    const pjSel = b.querySelector('#ePj'); if (pjSel) pjSel.onchange = () => { if (isReimbProj(pjSel.value)) b.querySelector('#eC').value = '報帳'; };
     b.querySelector('#eCur').onchange = async () => {
       const c = curOf(); if (c === 'JPY') { upd(); return; }
       if (c === t.cur) { info = { fx: t.fx, date: t.fxd, prov: !!t.fxp, want: t.fxe }; fxIn.value = t.fx; upd(); return; }
@@ -1146,7 +1348,8 @@ function editTxModal(mk, id) {
     };
     b.querySelector('#eD').onchange = offer;
     b.querySelector('#eSave').onclick = () => {
-      const c = curOf(); const patch = { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, n: b.querySelector('#eN').value.trim(), p };
+      const c = curOf(); const pjEl = b.querySelector('#ePj'); const patch = { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, n: b.querySelector('#eN').value.trim(), p };
+      if (pjEl) { patch.pj = pjEl.value || undefined; if (isReimbProj(pjEl.value)) patch.c = '報帳'; }
       if (c === 'JPY') Object.assign(patch, { a: evalExpr(aIn.value), cur: undefined, fa: undefined, fx: undefined, fxd: undefined, fxp: undefined, fxe: undefined });
       else {
         const fa = evalExpr(aIn.value), fx = parseFloat(fxIn.value); if (!(fx > 0)) { toast('請輸入匯率'); return; }
@@ -1259,29 +1462,10 @@ function viewFunds(v) {
    <div class="scroll" style="margin-top:12px"><table id="fundTab"><thead><tr><th>月份</th><th class="r">家庭提撥</th><th class="r">家庭支出</th><th class="r">家庭餘額</th><th class="r">個人提撥</th><th class="r">個人支出</th><th class="r">個人餘額</th><th class="r">共同報帳變化</th><th class="r">共同未入帳</th><th class="r">個人報帳變化</th><th class="r">個人未入帳</th></tr></thead><tbody>
    ${R.map(r => { const m = S.months[r.mk]; return `<tr><td>${mShort(r.mk)}</td><td class="r num">${yen(m.hhAllot)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num ${cls(r.hhBal)}"><b>${yen(r.hhBal)}</b></td><td class="r num">${yen(m.psAllot)}</td><td class="r num">${yen(r.psSpent)}</td><td class="r num ${cls(r.psBal)}"><b>${yen(r.psBal)}</b></td><td class="r num">${yen(r.jrChange, true)}</td><td class="r num ${cls(r.jrBal)}">${yen(r.jrBal)}</td><td class="r num">${yen(r.prChange, true)}</td><td class="r num ${cls(r.prBal)}">${yen(r.prBal)}</td></tr>`; }).join('')}
    </tbody></table></div><p class="note">期初餘額在「設定」修改。預算外：分類「預算外」，付款人自付＝個人，其他＝家庭。報帳：分類「報帳」，代墊輸入正數、入帳輸入負數。</p>
-   <div class="toolbar" style="margin-top:24px;justify-content:space-between"><h2 style="margin:0">報帳資料</h2><button class="btn" id="addEv">＋ 新增報帳項目群組</button></div>
-   <div class="grid g2" id="evs">${rb.events.map((e, ei) => { const tot = e.items.reduce((s, x) => s + (+x.a || 0), 0); return `<section class="card" data-ev="${ei}"><div class="toolbar" style="justify-content:space-between;margin:0"><input class="cell" data-evname value="${esc(e.name)}" style="font:600 18px var(--serif);max-width:70%"><span class="num">${yen(tot)}</span></div>
-     <div class="scroll"><table><thead><tr><th>品目</th><th class="r">金額</th><th>刷卡</th><th>卡片</th><th>付款人</th><th>手續</th><th>入帳</th><th></th></tr></thead><tbody>${e.items.map((it, ii) => `<tr data-it="${ii}"><td><input class="cell" data-f="n" value="${esc(it.n)}"></td><td style="width:110px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(it.a ?? '')}"></td><td style="width:100px"><input class="cell" data-f="d" value="${esc(it.d)}"></td><td style="width:70px"><input class="cell" data-f="card" value="${esc(it.card)}"></td><td style="width:70px"><input class="cell" data-f="payer" value="${esc(it.payer)}"></td><td style="width:60px"><input class="cell" data-f="status" value="${esc(it.status)}"></td><td style="width:44px;text-align:center"><input type="checkbox" data-f="done" ${it.done ? 'checked' : ''} aria-label="已入帳"></td><td style="width:36px"><button class="icon" data-rmit aria-label="刪除">✕</button></td></tr>`).join('')}</tbody></table></div>
-     <div class="toolbar" style="margin-top:6px"><button class="btn ghost sm" data-addit>＋ 品目</button><button class="btn ghost sm" data-rmev style="margin-left:auto;color:var(--red)">刪除群組</button></div></section>`; }).join('')}</div>`;
+   <p class="note" style="margin-top:16px">報帳的代墊、銷賬與清單在「專案與報帳」頁。</p>`;
   const fs = [{ name: '家庭預算外', values: R.map(r => r.hhBal), color: 'var(--c6)' }, { name: '個人預算外', values: R.map(r => r.psBal), color: 'var(--c4)', lo: 1 }, { name: '共同報帳', values: R.map(r => r.jrBal), color: 'var(--c3)' }, { name: '個人報帳', values: R.map(r => r.prBal), color: 'var(--slate)', lo: 1 }].filter(s => ME === 'L' || !s.lo);
   lineChart($('#fundFig'), keys.map(mShort), fs, { dots: true });
-  if (ME === 'P') { hideCols($('#fundTab'), [4, 5, 6, 9, 10]); const ev = $('#evs'); if (ev) { ev.previousElementSibling?.remove(); ev.remove(); } }
-  const ch = () => touchMeta('reimb');
-  $('#addEv').onclick = () => { rb.events.push({ id: uid(), name: '新的報帳 ' + new Date().getFullYear(), items: [{ id: uid(), n: '報名費', a: null, d: '', card: '', payer: '', status: '', done: false }] }); ch(); render(); };
-  const evs = $('#evs');
-  evs.addEventListener('change', e => {
-    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ev = rb.events[+sec.dataset.ev];
-    if (e.target.matches('[data-evname]')) { ev.name = e.target.value; ch(); return; }
-    const el = e.target.closest('[data-f]'); if (!el) return; const it = ev.items[+el.closest('tr').dataset.it];
-    const f = el.dataset.f; it[f] = f === 'done' ? el.checked : f === 'a' ? (el.value === '' ? null : evalExpr(el.value)) : el.value; ch();
-    if (f === 'a') render();
-  });
-  evs.addEventListener('click', e => {
-    const sec = e.target.closest('[data-ev]'); if (!sec) return; const ei = +sec.dataset.ev; const ev = rb.events[ei];
-    if (e.target.closest('[data-addit]')) { ev.items.push({ id: uid(), n: '', a: null, d: '', card: '', payer: '', status: '', done: false }); ch(); render(); }
-    if (e.target.closest('[data-rmit]')) { ev.items.splice(+e.target.closest('tr').dataset.it, 1); ch(); render(); }
-    if (e.target.closest('[data-rmev]')) ask(`刪除「${ev.name}」？`, '這個報帳群組的所有品目都會刪除。', '刪除', () => { rb.events.splice(ei, 1); ch(); render(); }, true);
-  });
+  if (ME === 'P') hideCols($('#fundTab'), [4, 5, 6, 9, 10]);
 }
 
 // ================= assets =================
@@ -1371,7 +1555,7 @@ function viewSettings(v) {
   $('#stCats').onchange = e => { const c = e.target.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean); if (c.length) { st.lifeCats = c; touchMeta('settings'); render(); } };
   $('#sSave').onclick = async () => {
     const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim();
-    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
+    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx', 'proj']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
     SY.url = url; SY.token = tok; SY.err = ''; saveLocal();
     if (ls.get(LS_SYNC, {}).url !== url) { toast('無法在這個視窗保存設定，請看頁面上方說明'); render(); return; }
     await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
@@ -1379,7 +1563,7 @@ function viewSettings(v) {
   const keep = () => { const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim(); if (url === SY.url && tok === SY.token) return; if (url !== SY.url) { SY.seq = 0; SY.revs = {}; } SY.url = url; SY.token = tok; saveLocal(); updSync(); };
   $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
   $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
-  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
+  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
   $('#resetDev').onclick = () => ask('清除這台裝置的資料？', pendingCount() ? `還有 ${pendingCount()} 份資料沒同步，清除後會遺失。` : '雲端資料不受影響，之後可以重新下載。', '清除', () => { try { localStorage.removeItem(LS_DATA); localStorage.removeItem(LS_SYNC); } catch { } location.reload(); }, true);
