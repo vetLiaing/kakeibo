@@ -157,6 +157,15 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
  .bars .row{grid-template-columns:5.2em minmax(0,1fr) 6.5em}.bars .row>span:first-child{white-space:nowrap;font-size:14px}
 }
+/* currencies */
+.amount select.cur{border:1px solid var(--line);background:var(--bg);border-radius:8px;height:40px;padding:0 6px;font:600 16px var(--sans);align-self:center;color:var(--mute);flex:none}
+.amount select.cur.fx{border-color:var(--red);color:var(--red)}
+.fxline{display:flex;gap:6px 8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:-2px}
+.fxline b{font-family:var(--serif);font-size:17px;color:var(--ink)}
+.prov{color:var(--c3);font-weight:700}
+.fxsub{display:block;font:12px var(--sans);color:var(--mute);text-align:right}
+button.cell{border:1px solid transparent;background:transparent;border-radius:4px;padding:4px 6px;width:100%;min-height:32px;font-size:14px;text-align:right;cursor:pointer}
+button.cell:hover{border-color:var(--line)}
 @media(prefers-reduced-motion:no-preference){.fill{transition:width .4s ease}}
 </style>
 </head>
@@ -319,7 +328,7 @@ const S = {
   db: null, months: {}, meta: { settings: null, cash: null, assets: null, reimb: null },
   loaded: false, cur: null, view: null, local: false,
   ledger: { q: '', cat: '', payer: '', scope: 'month', sort: 'd', dir: -1 },
-  draft: { expr: '', c: '飲食', p: ls.get('kk.payer', ls.get('kk.me', 'L') === 'P' ? 'P' : 'L'), d: todayStr(), n: '' },
+  draft: { expr: '', c: '飲食', p: ls.get('kk.payer', ls.get('kk.me', 'L') === 'P' ? 'P' : 'L'), d: todayStr(), n: '', cur: ls.get('kk.cur', 'JPY') },
 };
 const DEFAULT_SETTINGS = { opening: { hh: 0, ps: 0, jr: 0, pr: 0, pu: 0 }, lifeCats: ['飲食', '生活用品', '交通', '育樂', '其他'], specialCats: ['預算外', '報帳'], names: { L: 'Liang', P: 'Pu', S: '自付' } };
 const settings = () => S.meta.settings || DEFAULT_SETTINGS;
@@ -361,6 +370,15 @@ function mergeDoc(p, local, server) {
     for (const t of server.tx || []) map.set(t.id, t); for (const t of local.tx || []) map.set(t.id, t);
     return { ...server, ...local, del: [...del], tx: [...map.values()].filter(t => !del.has(t.id)) };
   }
+  if (p === 'meta/fx') { // per-day rate tables: the first one saved for a day wins, except rates set by hand on this device
+    const days = { ...(local.days || {}) };
+    for (const [d, sv] of Object.entries(server.days || {})) {
+      const lv = days[d]; if (!lv) { days[d] = sv; continue; }
+      const r = { ...(lv.r || {}), ...(sv.r || {}) }; for (const k of Object.keys(lv.man || {})) r[k] = lv.r[k];
+      days[d] = { ...sv, r, man: { ...(sv.man || {}), ...(lv.man || {}) } };
+    }
+    return { ...server, ...local, days };
+  }
   if (p === 'meta/cash') { const map = new Map(); for (const s of server.snaps || []) map.set(s.d, s); for (const s of local.snaps || []) map.set(s.d, s); return { ...server, ...local, snaps: [...map.values()].sort((a, b) => a.d < b.d ? -1 : 1) }; }
   return local;
 }
@@ -401,7 +419,7 @@ async function syncNow(round = 0) {
   } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
   finally {
     syncing = false; saveLocal();
-    if (changed) { recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
+    if (changed) { fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
     updSync();
     if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
     if (!SY.err && typeof processReceipts === 'function') processReceipts();
@@ -427,6 +445,121 @@ function ensureMonth(mk) {
     : { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, tx: [], del: [] };
   S.months[mk] = m; return m;
 }
+
+// ================= currencies: one rate table per day, shared between devices (meta/fx) =================
+// Each foreign entry keeps a = 日圓 (used by every budget formula) plus cur / fa (外幣金額) / fx (1 外幣 = ¥) / fxd (匯率日期).
+// fxp = 暫定 (made with an older day's rate while offline); fxe = the day it was entered.
+const CUR_NAMES = { JPY: '日圓', TWD: '台幣', USD: '美元', EUR: '歐元', KRW: '韓元', CNY: '人民幣', HKD: '港幣', GBP: '英鎊', THB: '泰銖', SGD: '新加坡幣', AUD: '澳幣', CAD: '加幣', CHF: '瑞士法郎', VND: '越南盾', PHP: '菲律賓披索', MYR: '馬來西亞令吉', IDR: '印尼盾', NZD: '紐西蘭幣' };
+const DEFAULT_CURS = ['JPY', 'TWD', 'USD', 'EUR', 'KRW'];
+const curName = c => CUR_NAMES[c] || c;
+const curList = () => { const l = settings().currencies; const x = Array.isArray(l) && l.length ? l : DEFAULT_CURS; return x.includes('JPY') ? x : ['JPY', ...x]; };
+const fmtCur = (c, v) => (c === 'JPY' ? '¥' : c + ' ') + (+v || 0).toLocaleString('ja-JP', { maximumFractionDigits: 2 });
+const fmtRate = v => (+v).toLocaleString('ja-JP', { maximumFractionDigits: v >= 100 ? 2 : v >= 1 ? 3 : 5 });
+const fxSub = t => t.cur ? `<span class="fxsub">${esc(fmtCur(t.cur, t.fa))}${t.fxp ? ' <span class="prov">暫定</span>' : ''}</span>` : '';
+const fxDays = () => (S.meta.fx && S.meta.fx.days) || {};
+const fxDay = d => fxDays()[d] || null;
+let fxBusy = null, fxErr = '', fxFailAt = 0;
+function rateFor(cur) { // today's rate, else the latest earlier one marked provisional
+  if (!cur || cur === 'JPY') return { fx: 1, date: todayStr(), prov: false };
+  const d = todayStr(), days = fxDays();
+  if (days[d]?.r?.[cur] > 0) return { fx: days[d].r[cur], date: d, prov: false };
+  const k = Object.keys(days).filter(k => k < d && days[k].r?.[cur] > 0).sort().pop();
+  return k ? { fx: days[k].r[cur], date: k, prov: true } : null;
+}
+function fxStamp(t, cur, fa, rate) {
+  t.cur = cur; t.fa = fa; t.fx = rate.fx; t.fxd = rate.date;
+  if (rate.prov) { t.fxp = 1; t.fxe = todayStr(); }
+  return t;
+}
+async function fetchRates() {
+  const lower = j => j && j.jpy && Object.fromEntries(Object.entries(j.jpy).map(([k, v]) => [k.toUpperCase(), v]));
+  const srcs = [
+    ['open.er-api.com', 'https://open.er-api.com/v6/latest/JPY', j => j && j.result === 'success' && j.rates],
+    ['currency-api', 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/jpy.min.json', lower],
+    ['currency-api', 'https://latest.currency-api.pages.dev/v1/currencies/jpy.min.json', lower],
+  ];
+  const errs = [];
+  for (const [src, url, parse] of srcs) {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const res = await fetch(url, { cache: 'no-store', signal: ctl.signal }); if (!res.ok) throw new Error('HTTP ' + res.status);
+      const per = parse(await res.json()); if (!per) throw new Error('格式不符');
+      const r = {}; for (const [k, v] of Object.entries(per)) if (+v > 0 && k !== 'JPY') r[k] = +(1 / v).toPrecision(7); // 1 外幣 = ¥
+      if (!Object.keys(r).length) throw new Error('沒有資料');
+      return { r, src };
+    } catch (e) { errs.push(src + '：' + (e.name === 'AbortError' ? '逾時' : e.message)); } finally { clearTimeout(tm); }
+  }
+  throw new Error(errs.join('；'));
+}
+// First conversion of the day looks the rate up once; every later one that day reuses it.
+async function ensureTodayRates(cur) {
+  const d = todayStr(); const ok = () => { const h = fxDay(d); return h && (!cur || h.r?.[cur] > 0) ? h : null; };
+  if (ok()) return ok();
+  if (!navigator.onLine) return null;
+  if (!fxBusy) fxBusy = (async () => {
+    if (SY.url && SY.token && !syncing) { await syncNow(); if (ok()) return; } // the other device may already have today's table
+    const { r, src } = await fetchRates();
+    const keep = new Set([...Object.keys(CUR_NAMES), ...curList(), ...(cur ? [cur] : [])]);
+    S.meta.fx = S.meta.fx || {}; const days = S.meta.fx.days = S.meta.fx.days || {};
+    const day = days[d] || (days[d] = { r: {}, src, at: Date.now() });
+    for (const k of keep) if (r[k] > 0 && !(day.r[k] > 0)) day.r[k] = r[k]; // never change a rate already used today
+    if (day.src === '手動') day.src = src; // per-currency manual rates stay marked in day.man
+    fxErr = ''; touchMeta('fx'); fxReconcile();
+  })().catch(e => { fxErr = String(e.message || e); fxFailAt = Date.now(); console.warn('fx', e); }).finally(() => { fxBusy = null; });
+  await fxBusy; return ok();
+}
+function fxKick(cur) {
+  if (!cur || cur === 'JPY' || fxBusy || !navigator.onLine || Date.now() - fxFailAt < 60000) return;
+  if (fxDay(todayStr())?.r?.[cur] > 0) return;
+  ensureTodayRates(cur).then(() => { if (S.view === 'add' || S.view === 'settings') softRender(); });
+}
+function setManualRate(cur, fx) {
+  const d = todayStr(); S.meta.fx = S.meta.fx || {}; const days = S.meta.fx.days = S.meta.fx.days || {};
+  const day = days[d] || (days[d] = { r: {}, src: '手動', at: Date.now() });
+  day.r[cur] = fx; (day.man = day.man || {})[cur] = 1; touchMeta('fx'); fxReconcile();
+}
+function fxReconcile() { // provisional entries take the first rate table saved on or after the day they were entered
+  const days = fxDays(); const ks = Object.keys(days).sort(); let n = 0;
+  for (const mk of monthKeys()) {
+    let ch = false;
+    for (const t of S.months[mk].tx || []) {
+      if (!t.fxp || !t.cur) continue;
+      const k = ks.find(k => k >= (t.fxe || t.d) && days[k].r?.[t.cur] > 0); if (!k) continue;
+      t.fx = days[k].r[t.cur]; t.fxd = k; t.a = Math.round(t.fa * t.fx); delete t.fxp; delete t.fxe; ch = true; n++;
+    }
+    if (ch) persist('m', mk);
+  }
+  if (n) { recompute(); toast(`已用當天匯率更新 ${n} 筆暫定的外幣紀錄`); }
+  return n;
+}
+function fxLineHTML(cur, fa) {
+  const r = rateFor(cur);
+  if (!r) return fxBusy ? '查詢今日匯率中…' : `<span class="prov">沒有 ${esc(cur)} 匯率${navigator.onLine ? '' : '（離線）'}</span>${navigator.onLine ? '<button class="btn sm ghost" data-fx-fetch>查詢</button>' : ''}<button class="btn sm ghost" data-fx-edit="${esc(cur)}">手動輸入</button>`;
+  return `≈ <b>${yen(Math.round(fa * r.fx))}</b><span>1 ${esc(cur)} = ¥${fmtRate(r.fx)}（${esc(r.date.slice(5).replace('-', '/'))}${r.prov ? ' <span class="prov">暫定</span>' : ''}）</span><button class="btn sm ghost" data-fx-edit="${esc(cur)}">改匯率</button>`;
+}
+function fxTableHTML() {
+  const d = todayStr(); const day = fxDay(d);
+  const rows = curList().filter(c => c !== 'JPY').map(c => {
+    const r = rateFor(c); const how = !r ? '' : r.prov ? `${r.date} 的匯率（暫定）` : (day?.man?.[c] ? '手動' : (day?.src || ''));
+    return `<tr><td>${esc(c)} <span class="mute">${esc(curName(c))}</span></td><td class="r num">${r ? '¥' + fmtRate(r.fx) : '—'}</td><td class="mute" style="font-size:13px">${esc(how)}</td><td class="r"><button class="btn sm ghost" data-fx-edit="${esc(c)}">修改</button></td></tr>`;
+  }).join('');
+  return `<h3 style="margin-top:14px">今天（${d}）的匯率${day ? '' : ` <span class="mute" style="font-weight:400">· 今天還沒查詢</span> ${navigator.onLine ? '<button class="btn sm ghost" data-fx-fetch>現在查詢</button>' : ''}`}</h3>
+   <div class="scroll"><table><thead><tr><th>幣別</th><th class="r">1 單位 = 日圓</th><th>來源</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${fxErr ? `<p class="note neg">上次查詢失敗：${esc(fxErr)}</p>` : ''}`;
+}
+function fxEditModal(cur) {
+  const r = rateFor(cur); const d = todayStr();
+  modal(`<h2>${esc(cur)} ${esc(curName(cur))} 匯率</h2><label class="field">1 ${esc(cur)} = ¥<input class="inp num" id="fxV" inputmode="decimal" value="${r ? r.fx : ''}"></label>
+   <p class="note">設為今天（${d}）的 ${esc(cur)} 匯率：今天接下來的 ${esc(cur)} 紀錄都用這個，暫定的紀錄也會改用它。已經記好的紀錄不會變，要改請編輯該筆。</p>
+   <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="fxOk">儲存</button></div>`, b => {
+    const i = b.querySelector('#fxV'); i.focus(); i.select();
+    b.querySelector('#fxOk').onclick = () => { const v = parseFloat(i.value.replace(/[^0-9.]/g, '')); if (!(v > 0)) { toast('請輸入正確的匯率'); return; } setManualRate(cur, v); closeModal(); toast(`今天 1 ${cur} = ¥${fmtRate(v)}`); render(); };
+  });
+}
+function bindFx(root) {
+  root.querySelectorAll('[data-fx-edit]').forEach(b => b.onclick = () => fxEditModal(b.dataset.fxEdit));
+  root.querySelectorAll('[data-fx-fetch]').forEach(b => b.onclick = async () => { fxFailAt = 0; b.disabled = true; b.textContent = '查詢中…'; const h = await ensureTodayRates(); toast(h ? '已取得今天的匯率' : '查詢失敗：' + fxErr); render(); });
+}
+const curOpts = c => [...new Set([...curList(), c])].map(x => `<option value="${esc(x)}" ${x === c ? 'selected' : ''}>${x === 'JPY' ? '¥ JPY' : esc(x)}</option>`).join('');
 
 // ================= navigation =================
 const VIEWS = [
@@ -580,7 +713,7 @@ function applyImport(d) {
   if (!d || !d.months) throw new Error('JSON 裡沒有 months');
   for (const k of monthKeys()) if (!d.months[k]) removeMonthDoc(k);
   S.months = {}; for (const [k, m] of Object.entries(d.months)) { S.months[k] = { ...m, del: m.del || [] }; persist('m', k); }
-  for (const k of ['settings', 'cash', 'assets', 'reimb']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
+  for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
   recompute(); S.cur = mkOf(todayStr()) in S.months ? mkOf(todayStr()) : monthKeys().slice(-1)[0];
   toast(`已匯入 ${monthKeys().length} 個月`); render(); syncNow();
 }
@@ -696,7 +829,7 @@ async function processReceipts() {
       if (!navigator.onLine) break;
       try {
         const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
-        addFromReceipt(it, res);
+        await addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
         it.status = 'error'; it.err = String(e.message || e);
@@ -714,28 +847,32 @@ async function apiLong(body) {
     const j = await r.json(); if (!j.ok) throw new Error(j.error || '伺服器錯誤'); return j;
   } catch (e) { if (e.name === 'AbortError') throw new Error('逾時'); throw e; } finally { clearTimeout(t); }
 }
-function addFromReceipt(it, res) {
+async function addFromReceipt(it, res) {
   const a = Math.round((+res.amount || 0) * 100) / 100;
   if (!a) throw new Error('看不出金額');
   let d = /^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : it.d;
   const diff = (ENGINE.pdate(d) - ENGINE.pdate(it.d)) / 864e5; if (diff > 1 || diff < -60) d = it.d; // implausible date → day of photo
   const cats = [...settings().lifeCats, '預算外']; const fb = cats.includes('其他') ? '其他' : cats[0];
   const cur = (res.currency || 'JPY').toUpperCase(); const store = (res.store || '').trim();
+  let rate = null;
+  if (cur !== 'JPY') { await ensureTodayRates(cur); rate = rateFor(cur); if (!rate) throw new Error(`查不到 ${cur} 匯率（可到設定手動輸入後重試）`); }
   let parts = (res.splits || []).filter(s => +s.amount > 0).map(s => ({ c: cats.includes(s.category) ? s.category : fb, a: +s.amount, rates: s.rates || [], items: s.items || [] }));
   if (!parts.length) parts = [{ c: cats.includes(res.category) ? res.category : fb, a, rates: [], items: res.items || [] }];
   const multi = parts.length > 1;
   const mk = mkOf(d); const m = ensureMonth(mk); const added = [];
   for (const p of parts) {
-    let n = store; if (cur !== 'JPY') n = `${n} ${cur} ${p.a}`.trim();
+    let n = store;
     if (p.items.length && n.length < 24) n = (n ? n + '：' : '') + p.items.slice(0, 3).join('、');
     if (multi && p.rates.length) n += `（${p.rates.join('/')}%）`;
-    const t = { id: uid(), d, c: p.c, a: Math.round(p.a * 100) / 100, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+    const fa = Math.round(p.a * 100) / 100;
+    const t = { id: uid(), d, c: p.c, a: rate ? Math.round(fa * rate.fx) : fa, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+    if (rate) fxStamp(t, cur, fa, rate);
     if (p.rates.length === 1) t.tax = p.rates[0];
     m.tx.push(t); added.push(t);
   }
   touchMonth(mk);
   const msg = multi ? `已拆成 ${added.length} 筆：${added.map(t => `${t.c} ${yen(t.a)}`).join('、')}` : `已記 ${added[0].c} ${yen(added[0].a)}${store ? '（' + store + '）' : ''}`;
-  toast(msg + (cur !== 'JPY' ? ' 外幣請確認' : ''), () => {
+  toast(msg + (rate ? `（${cur} 已換算${rate.prov ? '，暫定匯率' : ''}）` : ''), () => {
     if (multi) { S.ledger.scope = 'month'; S.ledger.q = store; S.cur = mk; go('ledger'); } else editTxModal(mk, added[0].id);
   }, '修改');
 }
@@ -761,13 +898,17 @@ function noteSuggest(cat) {
 }
 function viewAdd(v) {
   const D = S.draft; const mk = mkOf(D.d); const r = RES[mk]; const food = r?.cat['飲食'];
+  if (!D.cur) D.cur = 'JPY';
+  if (D.cur !== 'JPY') fxKick(D.cur);
+  const saveLabel = a => '記一筆 ' + (a ? (D.cur === 'JPY' ? yen(a) : fmtCur(D.cur, a)) : '');
   const todaySum = (S.months[mkOf(todayStr())]?.tx || []).filter(t => t.d === todayStr() && visibleTx(t)).reduce((s, t) => s + t.a, 0);
   const amt = evalExpr(D.expr);
   const recent = (S.months[S.cur]?.tx || []).filter(visibleTx).slice(-6).reverse();
   const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
   v.innerHTML = `<div class="slip">
    <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
-   <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><span class="yen">¥</span><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
+   <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><select class="cur ${D.cur !== 'JPY' ? 'fx' : ''}" id="dCur" aria-label="幣別">${curOpts(D.cur)}</select><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
+   ${D.cur !== 'JPY' ? `<div class="fxline" id="fxLine">${fxLineHTML(D.cur, amt)}</div>` : ''}
    <div class="cats" role="group" aria-label="分類">${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
    <div class="seg" role="group" aria-label="付款人">${payers().map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
    <div class="chips">
@@ -778,13 +919,13 @@ function viewAdd(v) {
    <input class="inp" id="dNote" placeholder="備註（店名、項目…）" value="${esc(D.n)}" autocomplete="off">
    <div class="chips sugg" id="sugg">${noteSuggest(D.c).map(n => `<button class="chip" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div>
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
-   <button class="btn pri save" id="saveTx">記一筆 ${amt ? yen(amt) : ''}</button>
+   <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
    <div class="note">${D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? ' · 報帳收到款項請輸入負數' : ''}</div>
    ${receiptPanel()}
    <h3 style="margin-top:8px">${mLabel(S.cur)}最近</h3>
-   <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
+   <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
   </div>`;
-  const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = '記一筆 ' + (a ? yen(a) : ''); };
+  const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = saveLabel(a); const fl = $('#fxLine'); if (fl) { fl.innerHTML = fxLineHTML(D.cur, a); bindFx(fl); } };
   v.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { D.c = b.dataset.cat; render(); });
   v.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { D.p = b.dataset.pay; if (D.p === 'L' || D.p === 'P') ls.set('kk.payer', D.p); render(); });
   v.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { D.d = b.dataset.day; render(); });
@@ -801,15 +942,20 @@ function viewAdd(v) {
   v.onkeydown = null;
   addKeyHandler = e => { if (S.view !== 'add' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return; if (/^[0-9.+\-]$/.test(e.key)) { press(e.key); e.preventDefault(); } else if (e.key === 'Backspace') { press('⌫'); e.preventDefault(); } else if (e.key === 'Enter') { save(); e.preventDefault(); } };
   const save = () => {
-    const a = evalExpr(D.expr); if (!a) { toast('請輸入金額'); return; }
+    const fa = evalExpr(D.expr); if (!fa) { toast('請輸入金額'); return; }
+    let a = fa, rate = null;
+    if (D.cur !== 'JPY') { rate = rateFor(D.cur); if (!rate) { toast(`還沒有 ${D.cur} 匯率，請按「手動輸入」`); return; } a = Math.round(fa * rate.fx); }
     const mk2 = mkOf(D.d); const m = ensureMonth(mk2);
     const t = { id: uid(), d: D.d, c: D.c, a, n: D.n.trim(), p: D.p };
+    if (rate) fxStamp(t, D.cur, fa, rate);
     m.tx.push(t); S.cur = mk2; touchMonth(mk2);
     D.expr = ''; D.n = '';
-    toast(`已記 ${t.c} ${yen(a)}`, () => { const i = m.tx.findIndex(x => x.id === t.id); if (i >= 0) { m.tx.splice(i, 1); (m.del = m.del || []).push(t.id); touchMonth(mk2); render(); } });
+    toast(`已記 ${t.c} ${rate ? `${fmtCur(D.cur, fa)} → ${yen(a)}${rate.prov ? '（暫定匯率）' : ''}` : yen(a)}`, () => { const i = m.tx.findIndex(x => x.id === t.id); if (i >= 0) { m.tx.splice(i, 1); (m.del = m.del || []).push(t.id); touchMonth(mk2); render(); } });
     render();
   };
   $('#saveTx').onclick = save;
+  $('#dCur').onchange = e => { D.cur = e.target.value; ls.set('kk.cur', D.cur); render(); };
+  bindFx(v);
   $('#camIn').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); };
   bindReceiptPanel(v);
 }
@@ -877,7 +1023,7 @@ function ledgerRows() {
   let rows = []; for (const k of keys) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k });
   if (L.cat) rows = rows.filter(t => t.c === L.cat);
   if (L.payer) rows = rows.filter(t => t.p === L.payer);
-  if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => (t.n || '').toLowerCase().includes(q) || String(t.a).includes(q)); }
+  if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => (t.n || '').toLowerCase().includes(q) || String(t.a).includes(q) || (t.cur && (t.cur.toLowerCase().includes(q) || String(t.fa).includes(q)))); }
   const k = L.sort; rows.sort((a, b) => (a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0) * L.dir || (a.id < b.id ? 1 : -1) * L.dir * -1);
   return rows;
 }
@@ -908,10 +1054,10 @@ function viewLedger(v) {
      <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
      ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}
    </div>
-   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
+   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(t.c)}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
     : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
     ${rows.map(t => { const r = RES[t.mk]; const sh = t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
-      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px"><input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:120px"><select class="cell" data-f="c">${catOpts(t.c)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:110px"><select class="cell" data-f="p">${payOpts(t.p)}</select></td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
     </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
   $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
@@ -928,14 +1074,14 @@ function viewLedger(v) {
       updateTx(mk, id, { [f]: f === 'n' ? val.trim() : val });
       if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[5].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
     });
-    tab.addEventListener('click', e => { const b = e.target.closest('[data-del]'); if (b) { const [mk, id] = b.closest('tr').dataset.k.split('|'); deleteTx(mk, id); } });
+    tab.addEventListener('click', e => { const fb = e.target.closest('[data-fxtx]'); if (fb) { const [mk, id] = fb.closest('tr').dataset.k.split('|'); editTxModal(mk, id); return; } const b = e.target.closest('[data-del]'); if (b) { const [mk, id] = b.closest('tr').dataset.k.split('|'); deleteTx(mk, id); } });
   }
   const add = $('#addRow'); if (add) add.onclick = () => {
     const mk = S.cur; const m = ensureMonth(mk); const d = mkOf(todayStr()) === mk ? todayStr() : mk + '-01';
     m.tx.push({ id: uid(), d, c: '飲食', a: 0, n: '', p: 'L' }); touchMonth(mk); L.sort = 'd'; L.dir = -1; L.scope = 'month'; L.q = ''; L.cat = ''; L.payer = ''; render();
     const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
   };
-  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t金額\t備註\t付款人', ...rows.map(t => [t.d, t.c, t.a, t.n, payerName(t.p)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
+  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t金額\t備註\t付款人\t原幣', ...rows.map(t => [t.d, t.c, t.a, t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : ''].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
   v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
 }
 function editTxModal(mk, id) {
@@ -943,13 +1089,38 @@ function editTxModal(mk, id) {
   modal(`<h2>編輯紀錄</h2>
    <label class="field">日期<input type="date" id="eD" value="${esc(t.d)}"></label>
    <label class="field">分類<select id="eC">${allCats().map(c => `<option ${c === t.c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-   <label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.a)}"></label>
+   <div class="grid" style="grid-template-columns:7.5em minmax(0,1fr);gap:8px"><label class="field">幣別<select id="eCur">${curOpts(t.cur || 'JPY')}</select></label><label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.cur ? t.fa : t.a)}"></label></div>
+   <div id="eFxBox" class="grid" style="gap:4px" ${t.cur ? '' : 'hidden'}><label class="field"><span id="eFxL"></span><input id="eFx" inputmode="decimal" value="${esc(t.fx || '')}"></label><div class="note" id="eYen"></div></div>
    <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
    <div class="seg" id="eP">${payers().map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>
    ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
     let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
-    b.querySelector('#eSave').onclick = () => { const a = evalExpr(b.querySelector('#eA').value); updateTx(mk, id, { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, a, n: b.querySelector('#eN').value.trim(), p }); closeModal(); render(); };
+    let info = t.cur ? { fx: t.fx, date: t.fxd, prov: !!t.fxp } : null;
+    const curOf = () => b.querySelector('#eCur').value; const fxIn = b.querySelector('#eFx'); const aIn = b.querySelector('#eA');
+    const upd = () => {
+      const c = curOf(); b.querySelector('#eFxBox').hidden = c === 'JPY'; if (c === 'JPY') return;
+      b.querySelector('#eFxL').textContent = `匯率（1 ${c} = ¥）`;
+      const fx = parseFloat(fxIn.value), fa = evalExpr(aIn.value);
+      b.querySelector('#eYen').innerHTML = fx > 0 ? `= <b class="num">${yen(Math.round(fa * fx))}</b> ${info && fx === info.fx && info.date ? `（${esc(info.date)} 的匯率${info.prov ? '，<span class="prov">暫定</span>' : ''}）` : '（手動匯率）'}` : '<span class="neg">請輸入匯率</span>';
+    };
+    b.querySelector('#eCur').onchange = async () => {
+      const c = curOf(); if (c === 'JPY') { upd(); return; }
+      if (c === t.cur) { info = { fx: t.fx, date: t.fxd, prov: !!t.fxp }; fxIn.value = t.fx; upd(); return; }
+      let r = rateFor(c); if (!r || r.prov) { b.querySelector('#eFxBox').hidden = false; b.querySelector('#eYen').textContent = '查詢匯率中…'; await ensureTodayRates(c); r = rateFor(c); }
+      info = r; fxIn.value = r ? r.fx : ''; upd();
+    };
+    fxIn.oninput = upd; aIn.oninput = upd; upd();
+    b.querySelector('#eSave').onclick = () => {
+      const c = curOf(); const patch = { d: b.querySelector('#eD').value || t.d, c: b.querySelector('#eC').value, n: b.querySelector('#eN').value.trim(), p };
+      if (c === 'JPY') Object.assign(patch, { a: evalExpr(aIn.value), cur: undefined, fa: undefined, fx: undefined, fxd: undefined, fxp: undefined, fxe: undefined });
+      else {
+        const fa = evalExpr(aIn.value), fx = parseFloat(fxIn.value); if (!(fx > 0)) { toast('請輸入匯率'); return; }
+        const same = info && fx === info.fx;
+        Object.assign(patch, { a: Math.round(fa * fx), cur: c, fa, fx, fxd: same ? info.date : todayStr(), fxp: same && info.prov ? 1 : undefined, fxe: same && info.prov ? (t.fxe || todayStr()) : undefined });
+      }
+      updateTx(mk, id, patch); closeModal(); render();
+    };
     b.querySelector('#eDel').onclick = () => { closeModal(); deleteTx(mk, id); };
   });
 }
@@ -1152,15 +1323,21 @@ function viewSettings(v) {
     <p class="note">${SY.last ? '上次同步：' + esc(new Date(SY.last).toLocaleString('ja-JP')) : '尚未同步'} · 待同步 ${n} 份 · ${navigator.onLine ? '連線中' : '離線'}${SY.err ? ` · <span class="neg">錯誤：${esc(SY.err)}</span>` : ''}</p></section>
    <section class="card" style="margin-top:20px"><h2>期初餘額</h2><div class="grid g3">${f('hh', '家庭預算外')}${ME === 'L' ? f('ps', '個人預算外') : ''}${f('jr', '共同報帳未入帳')}${ME === 'L' ? f('pr', '個人報帳未入帳') : ''}${f('pu', 'Pu 應付累計')}</div></section>
    <section class="card" style="margin-top:20px"><h2>分類</h2><label class="field">生活費分類（有預算、赤字結轉；逗號分隔）<input class="inp" id="stCats" value="${esc(st.lifeCats.join(', '))}"></label><p class="note">「預算外」與「報帳」是固定的特殊分類。</p></section>
+   <section class="card" style="margin-top:20px"><h2>幣別與匯率</h2>
+    <label class="field">記帳時可選的幣別（ISO 代碼，逗號分隔）<input class="inp" id="stCur" value="${esc(curList().join(', '))}"></label>
+    ${fxTableHTML()}
+    <p class="note">外幣紀錄會換算成日圓計入預算與分攤，同時保留原幣金額與當時的匯率。每天第一次用到外幣時自動查一次當天匯率（open.er-api.com，失敗時改用 currency-api），之後當天所有外幣都沿用同一份，並同步給另一台裝置。離線時先用最近一次的匯率並標為「暫定」，查到當天匯率後自動更新。</p></section>
    <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
    <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
    <p class="note">裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
   bindMeSeg(v);
   v.querySelectorAll('[data-op]').forEach(el => el.onchange = () => { o[el.dataset.op] = evalExpr(el.value); touchMeta('settings'); });
+  $('#stCur').onchange = e => { const l = [...new Set(e.target.value.toUpperCase().split(/[^A-Z]+/).filter(x => /^[A-Z]{3}$/.test(x)))]; st.currencies = l.includes('JPY') ? l : ['JPY', ...l]; touchMeta('settings'); render(); };
+  bindFx(v);
   $('#stCats').onchange = e => { const c = e.target.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean); if (c.length) { st.lifeCats = c; touchMeta('settings'); render(); } };
   $('#sSave').onclick = async () => {
     const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim();
-    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
+    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
     SY.url = url; SY.token = tok; SY.err = ''; saveLocal();
     if (ls.get(LS_SYNC, {}).url !== url) { toast('無法在這個視窗保存設定，請看頁面上方說明'); render(); return; }
     await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
@@ -1168,7 +1345,7 @@ function viewSettings(v) {
   const keep = () => { const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim(); if (url === SY.url && tok === SY.token) return; if (url !== SY.url) { SY.seq = 0; SY.revs = {}; } SY.url = url; SY.token = tok; saveLocal(); updSync(); };
   $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
   $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
-  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
+  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
   $('#resetDev').onclick = () => ask('清除這台裝置的資料？', pendingCount() ? `還有 ${pendingCount()} 份資料沒同步，清除後會遺失。` : '雲端資料不受影響，之後可以重新下載。', '清除', () => { try { localStorage.removeItem(LS_DATA); localStorage.removeItem(LS_SYNC); } catch { } location.reload(); }, true);
