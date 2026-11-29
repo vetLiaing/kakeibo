@@ -964,7 +964,7 @@ function migrateReimb() { // the old 報帳資料 groups become 報帳專案 (sa
 }
 function projTx(id) { const out = []; for (const k of monthKeys()) for (const t of S.months[k].tx || []) if (t.pj === id && visibleTx(t)) out.push({ ...t, mk: k }); return out.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0); }
 function projStats(id) {
-  const tx = projTx(id); const rb = tx.filter(t => t.c === '報帳'); const items = rb.filter(t => t.a > 0);
+  const tx = id ? projTx(id) : unassignedReimb().slice().reverse(); const rb = tx.filter(t => t.c === '報帳'); const items = rb.filter(t => t.a > 0);
   const spent = items.reduce((s, t) => s + t.a, 0);
   const settled = rb.filter(t => t.a < 0 && !t.wo).reduce((s, t) => s - t.a, 0);
   const wo = rb.filter(t => t.wo).reduce((s, t) => s - t.a, 0);
@@ -1014,23 +1014,24 @@ function subsetMatch(items, target) { // pick items whose amounts add up exactly
 }
 function settleModal(p, res) {
   const st = projStats(p.id); const joint = !!p.joint; const open = st.items.filter(t => !t.sd);
+  const loose = !p.id, split = joint || loose; const PJ = p.id ? { pj: p.id } : {}; // loose＝未指定專案：共同項目依收入比例、自付項目歸本人
   const isSelf = t => t.p === 'S' || t.p === 'Q';           // 自付項目：共同報帳裡也不平分，入帳的錢歸本人
   const own = open.filter(isSelf).reduce((s, t) => s + t.a, 0), shared = open.filter(t => !isSelf(t)).reduce((s, t) => s + t.a, 0);
-  let payer = joint ? (ME === 'P' ? 'P' : 'L') : own > shared ? MYSELF() : (ME === 'P' ? 'P' : 'L'); let mode = 'keep'; let amtEdited = !!res.amount;
+  let payer = split ? (ME === 'P' ? 'P' : 'L') : own > shared ? MYSELF() : (ME === 'P' ? 'P' : 'L'); let mode = 'keep'; let amtEdited = !!res.amount;
   const lines = (res.lines || []).filter(l => +l.amount);
   const appr = {}; const pick = new Set();
   for (const l of lines) if (l.matchId && open.some(t => t.id === l.matchId)) { appr[l.matchId] = (appr[l.matchId] || 0) + Math.round(l.amount); pick.add(l.matchId); }
   if (!pick.size && res.amount) (subsetMatch(open, res.amount) || []).forEach(id => pick.add(id));
-  const payBtns = (joint ? payers().slice(0, 2) : payers()).map(([k, t]) => `<button data-p="${k}" aria-pressed="${payer === k}">${t}</button>`).join('');
-  const tagOf = t => joint && isSelf(t) ? ' <span class="pill x">自付</span>' : '';
+  const payBtns = (split ? payers().slice(0, 2) : payers()).map(([k, t]) => `<button data-p="${k}" aria-pressed="${payer === k}">${t}</button>`).join('');
+  const tagOf = t => split && isSelf(t) ? ' <span class="pill x">自付</span>' : '';
   modal(`<h2 style="margin:0">銷賬：${esc(p.name)}</h2>
    ${res.err ? `<p class="note neg" style="margin:0">${esc(res.err)}</p>` : ''}${res.title ? `<p class="note" style="margin:0">辨識結果：${esc(res.title)}${res.kind ? '（' + esc(res.kind) + '）' : ''}</p>` : ''}
-   <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b>${joint ? ' · 共同報帳：共同項目兩人平分，自付項目歸本人' : ''}</p>
+   <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b>${joint ? ' · 共同報帳：共同項目兩人平分，自付項目歸本人' : loose ? ' · 未指定專案：共同項目依收入比例分攤，自付項目歸本人' : ''}</p>
    <div><div class="note" style="margin-bottom:4px">這次銷掉哪些項目？（核准金額可改）</div>
     ${open.length ? `<table style="font-size:14px"><tbody>${open.map(t => `<tr><td style="width:28px"><input type="checkbox" data-it="${esc(t.id)}" ${pick.has(t.id) ? 'checked' : ''} aria-label="選取"></td><td>${esc(t.n || '（無備註）')}${tagOf(t)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(txPayer(t))} · 代墊 ${yen(t.a)}</span></td><td style="width:120px"><input class="cell r" data-ap="${esc(t.id)}" inputmode="decimal" value="${esc(appr[t.id] ?? Math.round(t.a))}" aria-label="核准金額"></td></tr>`).join('')}</tbody></table>` : '<p class="note">沒有未銷的項目，這次會記成一筆整體入帳。</p>'}
     ${lines.length ? `<details><summary class="note">辨識到的精算明細（${lines.length} 項）</summary><table style="font-size:13px"><tbody>${lines.map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${yen(l.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}</div>
    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><label class="field">這次入帳金額（日圓）<input class="inp num" id="sA" inputmode="decimal" value="${esc(res.amount ? Math.round(res.amount) : '')}"></label><label class="field">入帳日期<input class="inp" type="date" id="sD" value="${esc(/^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : todayStr())}"></label></div>
-   <div><div class="note" style="margin-bottom:4px">${joint ? '共同項目的入帳到誰的帳戶（不論誰收到都平分；自付項目的錢自動歸本人）' : '入帳到誰的帳戶（和代墊時的付款人一致，才會扣到對的報帳餘額）'}</div><div class="seg" style="grid-template-columns:repeat(${joint ? 2 : 3},minmax(0,1fr))">${payBtns}</div></div>
+   <div><div class="note" style="margin-bottom:4px">${joint ? '共同項目的入帳到誰的帳戶（不論誰收到都平分；自付項目的錢自動歸本人）' : loose ? '共同項目的入帳到誰的帳戶（和代墊時的付款人一致；自付項目的錢自動歸本人）' : '入帳到誰的帳戶（和代墊時的付款人一致，才會扣到對的報帳餘額）'}</div><div class="seg" style="grid-template-columns:repeat(${split ? 2 : 3},minmax(0,1fr))">${payBtns}</div></div>
    <div id="sAfter" class="panel" style="display:grid;gap:8px"></div>
    ${res.fileId ? `<a href="${driveUrl(res.fileId)}" target="_blank" rel="noopener" class="note">查看上傳的資料（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:flex-end;margin:0"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="sOk">確認銷賬</button></div>`, b => {
@@ -1040,7 +1041,7 @@ function settleModal(p, res) {
     // 把這次入帳分成「共同」與各人的「自付」幾份：依核准金額比例分配
     const plan = () => {
       const ch = chosen(); const amt = evalExpr(b.querySelector('#sA').value);
-      const key = x => joint && isSelf(x.t) ? x.t.p : 'J';
+      const key = x => split && isSelf(x.t) ? x.t.p : 'J';
       const groups = {}; for (const x of ch) (groups[key(x)] = groups[key(x)] || []).push(x);
       if (!ch.length) groups.J = [];
       const apAll = ch.reduce((s, x) => s + x.ap, 0); const ks = Object.keys(groups).sort((a, b) => (a === 'J') - (b === 'J'));
@@ -1053,14 +1054,14 @@ function settleModal(p, res) {
       if (!amtEdited && ch.length) amtEl.value = ch.reduce((s, x) => s + x.ap, 0);
       const { amt, parts } = plan(); const left = Math.round(st.open - amt); const box = b.querySelector('#sAfter');
       const gap = parts.reduce((s, x) => s + (x.items.length ? Math.max(0, Math.round(x.cost - x.part)) : 0), 0);
-      const name = k => k === 'J' ? (joint ? '共同（平分）' : '入帳') : k === 'S' ? 'Liang 自付' : 'Pu 自付';
-      let h = `<div>${ch.length ? `銷掉 ${ch.length} 項，代墊 ${yen(ch.reduce((s, x) => s + x.t.a, 0))}，入帳 ${yen(amt)}` : `入帳 ${yen(amt)}（未指定項目）`} · 銷賬後專案未銷 <b class="num">${yen(left)}</b></div>`;
+      const name = k => k === 'J' ? (joint ? '共同（平分）' : loose ? '共同' : '入帳') : k === 'S' ? 'Liang 自付' : 'Pu 自付';
+      let h = `<div>${ch.length ? `銷掉 ${ch.length} 項，代墊 ${yen(ch.reduce((s, x) => s + x.t.a, 0))}，入帳 ${yen(amt)}` : `入帳 ${yen(amt)}（未指定項目）`} · ${p.id ? '銷賬後專案未銷' : '銷賬後未指定專案的未入帳'} <b class="num">${yen(left)}</b></div>`;
       if (parts.length > 1) h += `<div class="note">入帳分配：${parts.map(x => `${name(x.k)} ${yen(x.part)}`).join('、')}</div>`;
       if (gap > 0) h += `<div>這些項目少入帳 <b class="num">${yen(gap)}</b>：</div>
          <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="sm" value="keep" ${mode === 'keep' ? 'checked' : ''}>保留未銷（之後還會再入帳）</label>
-         <label style="display:flex;gap:8px;align-items:baseline"><input type="radio" name="sm" value="wo" ${mode === 'wo' ? 'checked' : ''}><span>差額轉成支出${joint ? '（共同部分兩人各付一半，自付部分本人負擔）' : '（自付）'}，分類 <select class="inp" id="sCat" style="width:auto;min-height:32px;display:inline-block">${lifeOpts}</select></span></label>`;
+         <label style="display:flex;gap:8px;align-items:baseline"><input type="radio" name="sm" value="wo" ${mode === 'wo' ? 'checked' : ''}><span>差額轉成支出${joint ? '（共同部分兩人各付一半，自付部分本人負擔）' : loose ? '（共同部分算家庭支出、依收入比例分攤，自付部分本人負擔）' : '（自付）'}，分類 <select class="inp" id="sCat" style="width:auto;min-height:32px;display:inline-block">${lifeOpts}</select></span></label>`;
       const allDone = ch.length === open.length;
-      if (allDone || left <= 0) h += `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sClose" ${allDone && (left - (mode === 'wo' ? gap : 0)) <= 0 ? 'checked' : ''}>專案結案</label>`;
+      if (p.id && (allDone || left <= 0)) h += `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sClose" ${allDone && (left - (mode === 'wo' ? gap : 0)) <= 0 ? 'checked' : ''}>專案結案</label>`;
       box.innerHTML = h;
       box.querySelectorAll('[name=sm]').forEach(r => r.onchange = () => { mode = r.value; after(); });
     };
@@ -1075,20 +1076,20 @@ function settleModal(p, res) {
         if (!x.part && !x.items.length) continue;
         const who = x.k === 'J' ? payer : x.k;                                  // 自付部分入帳到本人（S＝Liang、Q＝Pu）
         const sid = uid();
-        m.tx.push({ id: sid, d, c: '報帳', a: -x.part, n: '銷賬' + (res.title ? '：' + res.title : '') + (x.items.length ? `（${x.items.length} 項${x.k !== 'J' ? '，自付' : ''}）` : ''), p: who, pj: p.id, st: 1, sx: x.items.map(y => y.t.id), ...(res.fileId ? { r: res.fileId } : {}) });
+        m.tx.push({ id: sid, d, c: '報帳', a: -x.part, n: '銷賬' + (res.title ? '：' + res.title : '') + (x.items.length ? `（${x.items.length} 項${x.k !== 'J' ? '，自付' : ''}）` : ''), p: who, ...PJ, st: 1, sx: x.items.map(y => y.t.id), ...(res.fileId ? { r: res.fileId } : {}) });
         for (const y of x.items) { const f = findTx(y.t.mk, y.t.id); if (f) { f.t.sd = sid; f.t.sa = y.ap; touched.add(y.t.mk); } }
         const gap = x.items.length ? Math.round(x.cost - x.part) : 0;
         if (gap > 0 && mode === 'wo') {
           woSum += gap;
-          m.tx.push({ id: uid(), d, c: '報帳', a: -gap, n: '差額轉支出', p: who, pj: p.id, wo: 1, ws: sid });
-          if (x.k === 'J' && joint) { const h1 = Math.round(gap / 2); m.tx.push({ id: uid(), d, c: cat, a: h1, n: `${p.name} 報帳差額（一半）`, p: 'S', pj: p.id, ws: sid }, { id: uid(), d, c: cat, a: gap - h1, n: `${p.name} 報帳差額（一半）`, p: 'Q', pj: p.id, ws: sid }); }
-          else m.tx.push({ id: uid(), d, c: cat, a: gap, n: `${p.name} 報帳差額`, p: x.k === 'J' ? MYSELF() : x.k, pj: p.id, ws: sid });
+          m.tx.push({ id: uid(), d, c: '報帳', a: -gap, n: '差額轉支出', p: who, ...PJ, wo: 1, ws: sid });
+          if (x.k === 'J' && joint) { const h1 = Math.round(gap / 2); m.tx.push({ id: uid(), d, c: cat, a: h1, n: `${p.name} 報帳差額（一半）`, p: 'S', ...PJ, ws: sid }, { id: uid(), d, c: cat, a: gap - h1, n: `${p.name} 報帳差額（一半）`, p: 'Q', ...PJ, ws: sid }); }
+          else m.tx.push({ id: uid(), d, c: cat, a: gap, n: `${p.name} 報帳差額`, p: x.k === 'J' ? (loose ? who : MYSELF()) : x.k, ...PJ, ws: sid });
         }
       }
       let msg = `已銷賬 ${yen(amt)}${ch.length ? `，${ch.length} 項` : ''}${parts.length > 1 ? '（共同與自付分開記）' : ''}`;
       if (woSum) msg += `，差額 ${yen(woSum)} 轉為支出`;
       if (b.querySelector('#sClose')?.checked) { p.closed = true; msg += '，已結案'; }
-      touched.forEach(k => touchMonth(k)); touchMeta('proj'); closeModal(); toast(msg); render();
+      touched.forEach(k => touchMonth(k)); if (p.id) touchMeta('proj'); closeModal(); toast(msg); render();
     };
   });
 }
@@ -1098,14 +1099,17 @@ function viewUnassigned(v) {
   const un = unassignedReimb(); const sp = un.filter(t => t.a > 0).reduce((s, t) => s + t.a, 0), got = un.filter(t => t.a < 0).reduce((s, t) => s - t.a, 0);
   const grp = [['共同（Liang 付／Pu 付）', t => t.p === 'L' || t.p === 'P'], [`${ME === 'P' ? 'Pu' : 'Liang'} 個人（自付）`, t => t.p === MYSELF()]].map(([n, f]) => { const ts = un.filter(f); return { n, ts, bal: ts.reduce((s, t) => s + t.a, 0) }; }).filter(g => g.ts.length);
   const rp = projList().filter(p => p.type === 'r' && !p.closed);
-  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || '（無備註）')}${t.a < 0 ? ' <span class="pill g">入帳</span>' : ''}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span>${rp.length ? `<br><select class="cell" data-assign="${esc(t.mk)}|${esc(t.id)}" style="width:auto;min-height:28px;font-size:13px;padding:2px 6px;border-color:var(--line)"><option value="">加入報帳專案…</option>${rp.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.joint ? '（共同）' : ''}</option>`).join('')}</select>` : ''}</span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
+  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || '（無備註）')}${t.a < 0 ? (t.wo ? ' <span class="pill x">差額轉支出</span>' : ' <span class="pill g">入帳</span>') : t.sd ? ` <span class="pill g">已銷${t.sa != null && Math.round(t.sa) !== Math.round(t.a) ? ' ' + yen(t.sa) : ''}</span>` : ' <span class="pill r">未銷</span>'}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span>${rp.length && !t.st && !t.wo && !t.sd ? `<br><select class="cell" data-assign="${esc(t.mk)}|${esc(t.id)}" style="width:auto;min-height:28px;font-size:13px;padding:2px 6px;border-color:var(--line)"><option value="">加入報帳專案…</option>${rp.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.joint ? '（共同）' : ''}</option>`).join('')}</select>` : ''}</span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
   v.innerHTML = `<button class="btn ghost sm" id="pjBack">‹ 所有專案</button>
    <h1 style="margin-top:12px">未指定專案的報帳</h1>
    <p class="lede">分類「報帳」但還沒有專案的紀錄。代墊為正、入帳為負；可以直接加入報帳專案，之後在專案裡分次銷賬。</p>
    <div class="grid g4" style="margin:8px 0 16px">${kpi('代墊', yen(sp), `${un.filter(t => t.a > 0).length} 筆`)}${kpi('入帳', yen(got), `${un.filter(t => t.a < 0).length} 筆`)}${kpi('未入帳', yen(sp - got), '代墊 − 入帳', -(sp - got))}</div>
-   <div class="toolbar"><button class="btn" id="unAdd">＋ 記一筆報帳（不指定專案）</button>${rp.length ? '' : '<span class="note">還沒有進行中的報帳專案，可在「所有專案」新增。</span>'}</div>
+   <div class="toolbar"><label class="btn pri" style="cursor:pointer">上傳銷賬資料（PDF／截圖）<input type="file" accept="application/pdf,image/*" id="unFile" hidden></label><button class="btn" id="unManual">手動銷賬（選項目）</button><button class="btn ghost" id="unAdd">＋ 記一筆報帳（不指定專案）</button>${rp.length ? '' : '<span class="note">還沒有進行中的報帳專案，可在「所有專案」新增。</span>'}</div>
    ${grp.map(g => `<section class="card" style="margin-top:12px"><div class="toolbar" style="justify-content:space-between;margin:0"><h2 style="margin:0">${esc(g.n)}</h2><span class="note">未入帳 <b class="num ${g.bal > 0 ? 'neg' : ''}">${yen(g.bal)}</b></span></div><ul class="recent">${g.ts.map(row).join('')}</ul></section>`).join('') || '<p class="mute">沒有未指定專案的報帳紀錄。</p>'}`;
   $('#pjBack').onclick = () => { S.projSel = null; render(); };
+  const LOOSE = { id: null, name: '未指定專案', type: 'r' };
+  $('#unFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) settleUpload(LOOSE, f); };
+  $('#unManual').onclick = () => settleModal(LOOSE, {});
   $('#unAdd').onclick = () => { S.draft.pj = ''; ls.set('kk.pj', ''); S.draft.c = '報帳'; S.draft.mode = 'n'; go('add'); };
   v.querySelectorAll('[data-assign]').forEach(el => { el.onclick = e => e.stopPropagation(); el.onchange = e => {
     e.stopPropagation(); const pid = el.value; if (!pid) return; const [mk, id] = el.dataset.assign.split('|');
