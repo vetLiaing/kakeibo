@@ -923,7 +923,9 @@ function viewAdd(v) {
   const saveLabel = a => '記一筆 ' + (a ? (D.cur === 'JPY' ? yen(a) : fmtCur(D.cur, a)) : '');
   const todaySum = (S.months[mkOf(todayStr())]?.tx || []).filter(t => t.d === todayStr() && visibleTx(t)).reduce((s, t) => s + t.a, 0);
   const amt = evalExpr(D.expr);
-  const recent = (S.months[S.cur]?.tx || []).filter(visibleTx).slice(-6).reverse();
+  const created = t => /^t[0-9a-z]{8}/.test(t.id) ? parseInt(t.id.slice(1, 9), 36) : 0; // ids made here start with the time they were added
+  const recent = (() => { const out = []; monthKeys().slice(-3).forEach((k, mi) => (S.months[k].tx || []).forEach((t, i) => { if (visibleTx(t)) out.push({ ...t, mk: k, o: mi * 1e5 + i }); }));
+    return out.sort((a, b) => (created(b) - created(a)) || (b.o - a.o)).slice(0, 8); })();
   const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
   v.innerHTML = `<div class="slip">
    <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
@@ -943,8 +945,8 @@ function viewAdd(v) {
    <div class="note">${D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? ' · 報帳收到款項請輸入負數' : ''}</div>
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
    ${receiptPanel()}
-   <h3 style="margin-top:8px">${mLabel(S.cur)}最近</h3>
-   <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
+   <h3 style="margin-top:8px">最近新增 <span class="mute" style="font-weight:400">· 點一筆可修改</span></h3>
+   <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
   </div>`;
   const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = saveLabel(a); const fl = $('#fxLine'); if (fl) { fl.innerHTML = fxLineHTML(D.cur, a, D.d); bindFx(fl); } };
   v.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { D.c = b.dataset.cat; render(); });
@@ -977,6 +979,7 @@ function viewAdd(v) {
   $('#saveTx').onclick = save;
   $('#dCur').onchange = e => { D.cur = e.target.value; ls.set('kk.cur', D.cur); render(); };
   bindFx(v);
+  v.querySelectorAll('.recent [data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
   $('#camIn').onchange = async e => { const f = [...(e.target.files || [])]; e.target.value = ''; for (const x of f) await queueReceipt([x]); }; // one photo = one receipt
   $('#camLong').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); }; // long receipt shot in parts
   bindReceiptPanel(v);
