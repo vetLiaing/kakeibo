@@ -157,19 +157,6 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
  .bars .row{grid-template-columns:5.2em minmax(0,1fr) 6.5em}.bars .row>span:first-child{white-space:nowrap;font-size:14px}
 }
-/* in-app camera: one tap on the shutter = one receipt */
-.camv{position:fixed;inset:0;background:#000;z-index:60;display:none;flex-direction:column}
-.camv.on{display:flex}
-.camv video{flex:1;width:100%;min-height:0;object-fit:cover;background:#000}
-.camv .bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:18px 20px calc(18px + env(safe-area-inset-bottom))}
-.camv .shut{width:76px;height:76px;border-radius:50%;border:4px solid #fff;background:#fff;box-shadow:inset 0 0 0 4px #000}
-.camv .shut:active{transform:scale(.92)}
-.camv .cb{color:#fff;background:none;border:0;padding:0;font-size:16px;min-height:44px;cursor:pointer;justify-self:start;display:flex;align-items:center}
-.camv .msg[hidden]{display:none}
-.camv .cb.r{justify-self:end}
-.camv .msg{position:absolute;inset:0 0 140px;display:grid;place-content:center;gap:14px;color:#fff;text-align:center;padding:24px}
-.camv .msg .btn{background:#fff;color:#000;border-color:#fff}
-.camv .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 /* currencies */
 .amount select.cur{border:1px solid var(--line);background:var(--bg);border-radius:8px;height:40px;padding:0 6px;font:600 16px var(--sans);align-self:center;color:var(--mute);flex:none}
 .amount select.cur.fx{border-color:var(--red);color:var(--red)}
@@ -207,10 +194,6 @@ button.cell:hover{border-color:var(--line)}
 <nav class="bottom" id="bottomnav" aria-label="主選單"></nav>
 <div class="toast" id="toast" role="status"><span id="toastTxt"></span><button id="toastBtn" hidden>復原</button></div>
 <div class="modal" id="modal" role="dialog" aria-modal="true"><div class="box" id="modalBox"></div></div>
-<div class="camv" id="camv" role="dialog" aria-modal="true" aria-label="拍收據"><video id="camVid" playsinline muted autoplay></video>
-  <div class="msg" id="camMsg" hidden><p id="camMsgTxt"></p><label class="btn">改用系統相機<input type="file" accept="image/*" capture="environment" id="camSysIn" hidden></label></div>
-  <div class="flash" id="camFlash"></div>
-  <div class="bar"><button class="cb" id="camX">取消</button><button class="shut" id="camShot" aria-label="拍照"></button><label class="cb r">相簿<input type="file" accept="image/*" multiple id="camPick" hidden></label></div></div>
 <script>
 // ==== compute engine (mirrors 2026.numbers formulas) ====
 const ENGINE = (() => {
@@ -924,33 +907,6 @@ function bindReceiptPanel(root) {
 }
 rqRefresh().then(() => { if (RQ.items.length) softRender(); });
 
-// ================= in-app camera (no iOS「使用照片」confirmation step) =================
-const CAMV = { stream: null };
-async function openCamera() {
-  const box = $('#camv'), v = $('#camVid'), msg = $('#camMsg');
-  msg.hidden = true; $('#camShot').disabled = false; box.classList.add('on');
-  if (!navigator.mediaDevices?.getUserMedia) { camFail('這個瀏覽器不支援 App 內相機。'); return; }
-  try {
-    CAMV.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } } });
-    if (!box.classList.contains('on')) { closeCamera(); return; } // cancelled while waiting for permission
-    v.srcObject = CAMV.stream; try { await v.play(); } catch { }
-  } catch (e) { camFail(e && e.name === 'NotAllowedError' ? '沒有相機權限。可到 iPhone「設定 → Safari → 相機」允許，或改用系統相機。' : '無法開啟相機：' + (e.message || e)); }
-}
-function camFail(t) { $('#camMsgTxt').textContent = t; $('#camMsg').hidden = false; $('#camShot').disabled = true; }
-function closeCamera() { CAMV.stream?.getTracks().forEach(t => t.stop()); CAMV.stream = null; $('#camVid').srcObject = null; $('#camv').classList.remove('on'); }
-$('#camShot').onclick = () => {
-  const v = $('#camVid'); if (!v.videoWidth) return;
-  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
-  const fl = $('#camFlash'); fl.style.transition = 'none'; fl.style.opacity = '.85'; requestAnimationFrame(() => { fl.style.transition = ''; fl.style.opacity = '0'; });
-  setTimeout(closeCamera, 180);
-  c.toBlob(b => { if (b) queueReceipt([b]); else toast('拍照失敗'); }, 'image/jpeg', 0.92);
-};
-$('#camX').onclick = closeCamera;
-$('#camPick').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; closeCamera(); for (const x of f) await queueReceipt([x]); };
-$('#camSysIn').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; closeCamera(); for (const x of f) await queueReceipt([x]); };
-addEventListener('keydown', e => { if (e.key === 'Escape' && CAMV.stream) closeCamera(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && $('#camv').classList.contains('on')) closeCamera(); });
-
 // ================= quick add =================
 function evalExpr(s) {
   if (!s) return 0; const t = s.replace(/[^0-9.+\-]/g, ''); const m = t.match(/[+\-]?[0-9.]+/g); if (!m) return 0;
@@ -971,7 +927,7 @@ function viewAdd(v) {
   const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
   v.innerHTML = `<div class="slip">
    <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
-   <div class="amount"><button class="cam" id="camBtn" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span></button><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><select class="cur ${D.cur !== 'JPY' ? 'fx' : ''}" id="dCur" aria-label="幣別">${curOpts(D.cur)}</select><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
+   <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><select class="cur ${D.cur !== 'JPY' ? 'fx' : ''}" id="dCur" aria-label="幣別">${curOpts(D.cur)}</select><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
    ${D.cur !== 'JPY' ? `<div class="fxline" id="fxLine">${fxLineHTML(D.cur, amt, D.d)}</div>` : ''}
    <div class="cats" role="group" aria-label="分類">${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
    <div class="seg" role="group" aria-label="付款人">${payers().map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>
@@ -1021,7 +977,7 @@ function viewAdd(v) {
   $('#saveTx').onclick = save;
   $('#dCur').onchange = e => { D.cur = e.target.value; ls.set('kk.cur', D.cur); render(); };
   bindFx(v);
-  $('#camBtn').onclick = openCamera; // one tap on the shutter = one receipt
+  $('#camIn').onchange = async e => { const f = [...(e.target.files || [])]; e.target.value = ''; for (const x of f) await queueReceipt([x]); }; // one photo = one receipt
   $('#camLong').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); }; // long receipt shot in parts
   bindReceiptPanel(v);
 }
