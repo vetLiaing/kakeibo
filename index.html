@@ -1093,8 +1093,29 @@ function settleModal(p, res) {
   });
 }
 
+// ---- 未指定專案的報帳 ----
+function viewUnassigned(v) {
+  const un = unassignedReimb(); const sp = un.filter(t => t.a > 0).reduce((s, t) => s + t.a, 0), got = un.filter(t => t.a < 0).reduce((s, t) => s - t.a, 0);
+  const grp = [['共同（Liang 付／Pu 付）', t => t.p === 'L' || t.p === 'P'], [`${ME === 'P' ? 'Pu' : 'Liang'} 個人（自付）`, t => t.p === MYSELF()]].map(([n, f]) => { const ts = un.filter(f); return { n, ts, bal: ts.reduce((s, t) => s + t.a, 0) }; }).filter(g => g.ts.length);
+  const rp = projList().filter(p => p.type === 'r' && !p.closed);
+  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || '（無備註）')}${t.a < 0 ? ' <span class="pill g">入帳</span>' : ''}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span>${rp.length ? `<br><select class="cell" data-assign="${esc(t.mk)}|${esc(t.id)}" style="width:auto;min-height:28px;font-size:13px;padding:2px 6px;border-color:var(--line)"><option value="">加入報帳專案…</option>${rp.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.joint ? '（共同）' : ''}</option>`).join('')}</select>` : ''}</span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
+  v.innerHTML = `<button class="btn ghost sm" id="pjBack">‹ 所有專案</button>
+   <h1 style="margin-top:12px">未指定專案的報帳</h1>
+   <p class="lede">分類「報帳」但還沒有專案的紀錄。代墊為正、入帳為負；可以直接加入報帳專案，之後在專案裡分次銷賬。</p>
+   <div class="grid g4" style="margin:8px 0 16px">${kpi('代墊', yen(sp), `${un.filter(t => t.a > 0).length} 筆`)}${kpi('入帳', yen(got), `${un.filter(t => t.a < 0).length} 筆`)}${kpi('未入帳', yen(sp - got), '代墊 − 入帳', -(sp - got))}</div>
+   <div class="toolbar"><button class="btn" id="unAdd">＋ 記一筆報帳（不指定專案）</button>${rp.length ? '' : '<span class="note">還沒有進行中的報帳專案，可在「所有專案」新增。</span>'}</div>
+   ${grp.map(g => `<section class="card" style="margin-top:12px"><div class="toolbar" style="justify-content:space-between;margin:0"><h2 style="margin:0">${esc(g.n)}</h2><span class="note">未入帳 <b class="num ${g.bal > 0 ? 'neg' : ''}">${yen(g.bal)}</b></span></div><ul class="recent">${g.ts.map(row).join('')}</ul></section>`).join('') || '<p class="mute">沒有未指定專案的報帳紀錄。</p>'}`;
+  $('#pjBack').onclick = () => { S.projSel = null; render(); };
+  $('#unAdd').onclick = () => { S.draft.pj = ''; ls.set('kk.pj', ''); S.draft.c = '報帳'; S.draft.mode = 'n'; go('add'); };
+  v.querySelectorAll('[data-assign]').forEach(el => { el.onclick = e => e.stopPropagation(); el.onchange = e => {
+    e.stopPropagation(); const pid = el.value; if (!pid) return; const [mk, id] = el.dataset.assign.split('|');
+    updateTx(mk, id, { pj: pid }); toast(`已加入「${projName(pid)}」`); render(); }; });
+  v.querySelectorAll('.card [data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
+}
+
 // ---- project pages ----
 function viewProj(v) {
+  if (S.projSel === '__none') return viewUnassigned(v);
   const p = projOf(S.projSel); if (p) return viewProjDetail(v, p);
   S.projSel = null;
   const ps = projList(); const open = ps.filter(x => !x.closed), done = ps.filter(x => x.closed);
@@ -1105,8 +1126,8 @@ function viewProj(v) {
      ${x.type === 'r' ? `<span class="row"><span>代墊 <b>${yen(st.spent)}</b></span><span>已銷 <b>${yen(st.settled)}</b></span><span>未銷 <b class="${st.open > 0 ? 'neg' : ''}">${yen(st.open)}</b></span></span>` : `<span class="row"><span>總花費 <b>${yen(st.total)}</b></span>${n ? `<span>${esc(st.tx[0].d.slice(5))} – ${esc(st.tx[n - 1].d.slice(5))}</span>` : ''}</span>`}</button>`; };
   v.innerHTML = `<div class="toolbar" style="justify-content:space-between"><h1 style="margin:0">專案與報帳</h1><button class="btn pri" id="pjNew">＋ 新增專案</button></div>
    <p class="lede">報帳未銷合計 <b class="num">${yen(totOpen)}</b>。一般專案把跨分類的花費加總（例如旅行），不影響預算；報帳專案記代墊，收到款項時上傳精算書或入帳截圖銷賬。</p>
-   ${un.length ? `<div class="banner">有 ${un.length} 筆報帳紀錄還沒指定專案（合計 ${yen(unSum)}）。打開報帳專案，可以從清單把它們加進去。</div>` : ''}
-   <div class="grid g3">${open.map(card).join('') || '<p class="mute">還沒有專案</p>'}</div>
+   <div class="grid g3">${un.length ? (() => { const sp = un.filter(t => t.a > 0).reduce((s, t) => s + t.a, 0), got = un.filter(t => t.a < 0).reduce((s, t) => s - t.a, 0);
+      return `<button class="panel projcard" data-pj="__none"><span class="nm">未指定專案的報帳</span><span><span class="pill x">沒有專案</span> <span class="mute" style="font-size:12px">${un.length} 筆</span></span><span class="row"><span>代墊 <b>${yen(sp)}</b></span><span>入帳 <b>${yen(got)}</b></span><span>未入帳 <b class="${unSum > 0 ? 'neg' : ''}">${yen(unSum)}</b></span></span></button>`; })() : ''}${open.map(card).join('') || (un.length ? '' : '<p class="mute">還沒有專案</p>')}</div>
    ${done.length ? `<details style="margin-top:20px"><summary class="note">已結案（${done.length}）</summary><div class="grid g3" style="margin-top:10px">${done.map(card).join('')}</div></details>` : ''}`;
   $('#pjNew').onclick = () => newProjModal(id => { S.projSel = id; render(); });
   v.querySelectorAll('[data-pj]').forEach(b => b.onclick = () => { S.projSel = b.dataset.pj; render(); window.scrollTo(0, 0); });
