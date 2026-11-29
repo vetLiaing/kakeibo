@@ -921,6 +921,7 @@ function viewAdd(v) {
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
    <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
    <div class="note">${D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? ' · 報帳收到款項請輸入負數' : ''}</div>
+   <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
    ${receiptPanel()}
    <h3 style="margin-top:8px">${mLabel(S.cur)}最近</h3>
    <ul class="recent">${recent.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}</span></span><span class="pill ${esc(t.p)}">${esc(payerName(t.p))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">本月尚無紀錄</li>'}</ul>
@@ -956,7 +957,8 @@ function viewAdd(v) {
   $('#saveTx').onclick = save;
   $('#dCur').onchange = e => { D.cur = e.target.value; ls.set('kk.cur', D.cur); render(); };
   bindFx(v);
-  $('#camIn').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); };
+  $('#camIn').onchange = async e => { const f = [...(e.target.files || [])]; e.target.value = ''; for (const x of f) await queueReceipt([x]); }; // one photo = one receipt
+  $('#camLong').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); }; // long receipt shot in parts
   bindReceiptPanel(v);
 }
 let addKeyHandler = null;
