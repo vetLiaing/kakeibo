@@ -873,6 +873,18 @@ async function queueReceipt(files) {
     render(); processReceipts();
   } catch (e) { toast('照片處理失敗：' + (e.message || e)); }
 }
+// PDF 收據（電子收據、請款明細）：原檔送去辨識並存到 Drive
+async function queuePdf(file) {
+  try {
+    if (file.size > 15e6) { toast('PDF 太大（超過 15 MB）'); return; }
+    toast('讀取 PDF…'); const b64 = await fileB64(file);
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, b64s: [b64], thumb: '', mime: 'application/pdf', name: file.name || '', payer: S.draft.mode === 'adv' ? (ME === 'P' ? 'S' : 'Q') : S.draft.p, by: S.draft.mode === 'adv' ? (ME === 'P' ? 'P' : 'L') : '', pj: S.draft.pj || '', status: 'pending', err: '' };
+    await rqPut(it); await rqRefresh();
+    if (!SY.url || !SY.token) toast('PDF 已暫存。到「設定 → 同步」設定後才能辨識');
+    else if (!navigator.onLine) toast('PDF 已暫存，連上網路後自動辨識');
+    render(); processReceipts();
+  } catch (e) { toast('PDF 讀取失敗：' + (e.message || e)); }
+}
 const driveUrl = id => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
 const receiptLink = t => t.r ? `<a href="${driveUrl(t.r)}" target="_blank" rel="noopener" class="icon" style="display:inline-grid;place-items:center;text-decoration:none" aria-label="查看收據" title="查看收據">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z').replace('<svg', '<svg width="16" height="16"')}</a>` : '';
 
@@ -884,7 +896,7 @@ async function processReceipts() {
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
       if (!navigator.onLine) break;
       try {
-        const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
+        const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: it.mime || 'image/jpeg', cats: [...settings().lifeCats, '預算外'], today: it.d });
         await addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
@@ -939,7 +951,7 @@ async function addFromReceipt(it, res) {
 function receiptPanel() {
   if (!RQ.items.length) return '';
   return `<section class="panel" style="display:grid;gap:8px"><h3 style="margin:0">收據佇列（${RQ.items.length}）</h3>
-   ${RQ.items.map(it => `<div style="display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:10px;align-items:center"><img src="data:image/jpeg;base64,${it.b64}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:6px"><span style="font-size:13px">${esc(it.d)} · ${it.status === 'error' ? `<span class="neg">${esc(it.err)}</span>` : (navigator.onLine && SY.url ? '辨識中…' : '等待連線')}</span><span>${it.status === 'error' ? `<button class="btn sm ghost" data-rq-retry="${esc(it.id)}">重試</button> ` : ''}<button class="icon" data-rq-del="${esc(it.id)}" aria-label="刪除">✕</button></span></div>`).join('')}</section>`;
+   ${RQ.items.map(it => `<div style="display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:10px;align-items:center">${it.mime === 'application/pdf' ? `<span style="width:48px;height:48px;border-radius:6px;background:var(--panel);display:grid;place-items:center;font:700 12px var(--sans);color:var(--red)">PDF</span>` : `<img src="data:image/jpeg;base64,${it.b64}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:6px">`}<span style="font-size:13px">${it.name ? esc(it.name) + ' · ' : ''}${esc(it.d)} · ${it.status === 'error' ? `<span class="neg">${esc(it.err)}</span>` : (navigator.onLine && SY.url ? '辨識中…' : '等待連線')}</span><span>${it.status === 'error' ? `<button class="btn sm ghost" data-rq-retry="${esc(it.id)}">重試</button> ` : ''}<button class="icon" data-rq-del="${esc(it.id)}" aria-label="刪除">✕</button></span></div>`).join('')}</section>`;
 }
 function bindReceiptPanel(root) {
   root.querySelectorAll('[data-rq-retry]').forEach(b => b.onclick = async () => { const it = RQ.items.find(x => x.id === b.dataset.rqRetry); if (it) { it.status = 'pending'; it.err = ''; await rqPut(it); await rqRefresh(); render(); processReceipts(); } });
@@ -1254,6 +1266,7 @@ function viewAdd(v) {
    <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
    <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的自付支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? (D.p === MYSELF() ? '共同報帳裡的自付項目：只算自己的個人報帳，不和對方平分，銷賬的錢也歸自己' : '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分') : D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
+   <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start;margin-top:-4px">從 PDF 或圖片檔辨識（可多選，每個檔案一張收據）<input type="file" accept="application/pdf,image/*" multiple id="pdfIn" hidden></label>
    ${receiptPanel()}
    <h3 style="margin-top:8px">最近新增 <span class="mute" style="font-weight:400">· 點一筆可修改</span></h3>
    <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(t.c)}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
@@ -1299,6 +1312,7 @@ function viewAdd(v) {
   bindFx(v);
   v.querySelectorAll('.recent [data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
   $('#camIn').onchange = async e => { const f = [...(e.target.files || [])]; e.target.value = ''; for (const x of f) await queueReceipt([x]); }; // one photo = one receipt
+  $('#pdfIn').onchange = async e => { const f = [...(e.target.files || [])]; e.target.value = ''; for (const x of f) await (x.type === 'application/pdf' || /\.pdf$/i.test(x.name) ? queuePdf(x) : queueReceipt([x])); };
   $('#camLong').onchange = e => { const f = [...(e.target.files || [])]; e.target.value = ''; captureReceipt(f); }; // long receipt shot in parts
   bindReceiptPanel(v);
 }
