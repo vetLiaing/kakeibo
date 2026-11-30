@@ -102,6 +102,8 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
 .banner{background:var(--panel);border-left:3px solid var(--red);padding:10px 14px;border-radius:6px;margin-bottom:16px}
 /* quick add */
 .slip{max-width:520px;margin:0 auto;display:grid;gap:10px}
+.mrow{display:flex;gap:6px;align-items:center}.mrow .chips{flex-wrap:nowrap;flex:none}.mrow .projsel{flex:1;width:auto}
+.drow{flex-wrap:nowrap;align-items:center}#dDate{min-height:36px}
 .sugg{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -4px;padding:0 4px}.sugg::-webkit-scrollbar{display:none}.sugg .chip{flex:none}
 .recent .amt{color:var(--ink)}.recent .amt.in{color:var(--slate)}
 .amount{display:flex;align-items:baseline;justify-content:flex-end;gap:6px;border-bottom:2px solid var(--ink);padding:6px 4px}
@@ -148,11 +150,25 @@ input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabu
 .brand-m{align-items:center;gap:8px;font:600 18px var(--serif)}
 @media(max-width:600px){
  table{font-size:13px}
- .view:has(.slip){padding-top:10px}
- .slip{gap:8px}.amount{padding:2px 4px}.amount .val{font-size:44px}
- .cats button{min-height:40px;font-size:14px;gap:4px}.cats .sw{display:none}
- .seg button{min-height:40px}.keys button{min-height:46px;font-size:20px}.save{min-height:50px}
- .slip .chip{min-height:34px;padding:4px 11px}
+ /* 記帳頁：一個畫面內按得到所有記帳按鈕（不用捲動） */
+ .topbar{padding-top:max(6px,env(safe-area-inset-top));padding-bottom:6px}
+ .mpick button,.mpick select{height:32px}.mpick button{width:32px}
+ .bottom button{min-height:50px;padding:4px 0}.main{padding-bottom:84px}
+ .view:has(.slip){padding-top:8px}
+ .slip{gap:6px}
+ .status{font-size:12px;gap:6px;flex-wrap:nowrap}.status b{font-size:14px}
+ .amount{padding:0 2px;gap:4px}.amount .val{font-size:36px}.amount .yen{font-size:18px}
+ .cam{min-height:38px;padding:4px 8px;margin-right:2px}.cam svg{width:20px;height:20px}
+ .amount select.cur{height:34px;font-size:16px}
+ .fxline{margin-top:0}
+ .cats{gap:5px}.cats button{min-height:36px;font-size:14px;gap:4px;border-radius:8px}.cats .sw{display:none}
+ .seg button{min-height:36px}
+ .keys{gap:5px}.keys button{min-height:44px;font-size:20px}
+ .save{min-height:46px;font-size:17px}
+ .slip .chip{min-height:32px;padding:3px 10px;font-size:14px}
+ .slip select.projsel{min-height:32px;font-size:16px;padding:0 6px}
+ .slip #dNote{min-height:36px;padding:5px 10px}.slip #dDate{min-height:32px;padding:3px 8px}
+ .slip .sugg:empty{display:none}
  .stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:8px 0;border-bottom:1px solid var(--line)}
  .stack td{border:0;padding:2px 0}
  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -176,6 +192,13 @@ select.projsel.on{border-color:var(--red);color:var(--red);font-weight:700}
 .fxsub{display:block;font:12px var(--sans);color:var(--mute);text-align:right}
 button.cell{border:1px solid transparent;background:transparent;border-radius:4px;padding:4px 6px;width:100%;min-height:32px;font-size:14px;text-align:right;cursor:pointer}
 button.cell:hover{border-color:var(--line)}
+/* 矮螢幕（iPhone SE 等）再壓縮一點 */
+@media(max-width:600px) and (max-height:740px){
+ .slip{gap:5px}.amount .val{font-size:30px}.cam{min-height:34px}.cam span{display:none}
+ .cats button,.seg button{min-height:32px}
+ .keys button{min-height:38px;font-size:19px}.save{min-height:42px}
+ .slip .chip{min-height:30px}.slip #dNote{min-height:34px}
+}
 @media(prefers-reduced-motion:no-preference){.fill{transition:width .4s ease}}
 </style>
 </head>
@@ -1250,15 +1273,15 @@ function viewAdd(v) {
    <div class="status"><span>今日 <b>${yen(todaySum)}</b></span><span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span><span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
    <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><select class="cur ${D.cur !== 'JPY' ? 'fx' : ''}" id="dCur" aria-label="幣別">${curOpts(D.cur)}</select><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
    ${D.cur !== 'JPY' ? `<div class="fxline" id="fxLine">${fxLineHTML(D.cur, amt, D.d)}</div>` : ''}
-   <div class="chips" role="group" aria-label="記帳類型">${[['n', '一般'], ['adv', `幫 ${OTHER} 代墊`], ['rep', '還款']].map(([k, t]) => `<button class="chip" data-mode="${k}" aria-pressed="${D.mode === k}">${t}</button>`).join('')}</div>
+   <div class="mrow"><div class="chips" role="group" aria-label="記帳類型">${[['n', '一般'], ['adv', `幫 ${OTHER} 代墊`], ['rep', '還款']].map(([k, t]) => `<button class="chip" data-mode="${k}" aria-pressed="${D.mode === k}">${t}</button>`).join('')}</div>
+   <select class="projsel ${D.pj ? 'on' : ''}" id="dProj" ${D.mode === 'rep' ? 'hidden' : ''} aria-label="專案">${projOpts(D.pj, { add: true })}</select></div>
    ${D.mode === 'rep' ? `<div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))" role="group" aria-label="誰還誰">${[['P', 'Pu 還 Liang'], ['L', 'Liang 還 Pu']].map(([k, t]) => `<button data-rdir="${k}" aria-pressed="${D.rdir === k}">${t}</button>`).join('')}</div>` : ''}
    <div class="cats" role="group" aria-label="分類" ${D.mode === 'rep' ? 'hidden' : ''}>${allCats().map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
    <div class="seg" role="group" aria-label="付款人" ${D.mode !== 'n' ? 'hidden' : ''} >${payers().map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${isJointProj(D.pj) && k === MYSELF() ? '自付（不平分）' : t}</button>`).join('')}</div>
-   <select class="projsel ${D.pj ? 'on' : ''}" id="dProj" ${D.mode === 'rep' ? 'hidden' : ''} aria-label="專案">${projOpts(D.pj, { add: true })}</select>
-   <div class="chips">
+   <div class="chips drow">
      <button class="chip" data-day="${todayStr()}" aria-pressed="${D.d === todayStr()}">今天</button>
      <button class="chip" data-day="${yest}" aria-pressed="${D.d === yest}">昨天</button>
-     <input type="date" class="inp" id="dDate" value="${esc(D.d)}" style="width:auto;flex:1;min-height:36px">
+     <input type="date" class="inp" id="dDate" value="${esc(D.d)}" style="width:auto;flex:1">
    </div>
    <input class="inp" id="dNote" placeholder="備註（店名、項目…）" value="${esc(D.n)}" autocomplete="off">
    <div class="chips sugg" id="sugg">${noteSuggest(D.c).map(n => `<button class="chip" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div>
@@ -1788,7 +1811,7 @@ function viewSettings(v) {
     <p class="note">外幣紀錄會換算成日圓計入預算與分攤，同時保留原幣金額與當時的匯率。匯率依「消費日期」：每個日期第一次用到外幣時查一次那天的匯率（今天用 open.er-api.com；過去日期用 currency-api 的歷史匯率），之後同一天的外幣都沿用同一份，並同步給另一台裝置。查不到時（例如離線）先用最接近的日期的匯率並標為「暫定」，查到那天的匯率後自動更新。</p></section>
    <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
    <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
-   <p class="note">裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
+   <p class="note">App 版本 ${APP_VERSION} · 裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
   bindMeSeg(v);
   v.querySelectorAll('[data-op]').forEach(el => el.onchange = () => { o[el.dataset.op] = evalExpr(el.value); touchMeta('settings'); });
   $('#stCur').onchange = e => { const l = [...new Set(e.target.value.toUpperCase().split(/[^A-Z]+/).filter(x => /^[A-Z]{3}$/.test(x)))]; st.currencies = l.includes('JPY') ? l : ['JPY', ...l]; touchMeta('settings'); render(); };
@@ -1811,11 +1834,24 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
+const APP_VERSION = 'kk-v28';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  navigator.serviceWorker.register('sw.js').then(reg => {
-    reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('有新版本', () => location.reload(), '重新載入'); }); });
-    setInterval(() => reg.update().catch(() => { }), 3600e3);
+  // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
+  let hadCtl = !!navigator.serviceWorker.controller, shown = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadCtl) { hadCtl = true; return; }
+    if (shown) return; shown = true;
+    const busy = S.view === 'add' && (S.draft.expr || S.draft.n);
+    if (busy) toast('已下載新版本', () => location.reload(), '重新載入'); else location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const nudge = w => { try { w && w.postMessage('skipWaiting'); } catch { } };
+    if (reg.waiting) nudge(reg.waiting);
+    reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed') nudge(w); }); });
+    const check = () => reg.update().catch(() => { });
+    check(); setInterval(check, 30 * 60e3);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
   }).catch(e => console.warn('sw', e));
 }
 
