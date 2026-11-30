@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>家計簿 Kakeibo</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -31,7 +31,9 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;touch-action:manipulation}
+/* 取消點兩下放大（手機連按鍵盤時不會被放大） */
+body,button,input,select,textarea,label,a{touch-action:manipulation}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -86,9 +88,14 @@ tr.tot td{font-weight:700;border-top:1px solid var(--ink)}
 .icon:hover{background:var(--panel);color:var(--red)}
 input.cell,select.cell{border:1px solid transparent;background:transparent;border-radius:4px;padding:4px 6px;width:100%;font-size:14px;min-height:32px}
 input.cell:hover,select.cell:hover{border-color:var(--line)}
-input.cell:focus,select.cell:focus{border-color:var(--slate);background:var(--bg);outline:0}
+input.cell:focus,select.cell:focus{border-color:var(--slate);background-color:var(--bg);outline:0}
 input.cell.r{text-align:right;font-family:var(--serif);font-variant-numeric:tabular-nums}
-.field{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+.field{display:grid;gap:4px;font-size:13px;color:var(--mute);align-content:start}
+.inp.num{text-align:right;font-family:var(--serif);font-variant-numeric:tabular-nums}
+/* 可編輯表格：標題與輸入框內的文字對齊 */
+table.ed th{padding-left:15px;padding-right:15px}
+table.ed th:last-child{padding:0}
+select.cell{-webkit-appearance:none;appearance:none;padding-right:22px;background:transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235c6870' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 7px center}
 .field input,.field select,.field textarea,.inp{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;font-size:16px;color:var(--ink);min-height:40px;width:100%}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .fig{position:relative;min-height:260px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
@@ -1358,12 +1365,12 @@ function viewOverview(v) {
   const pace = cum.map((_, i) => (r.lifeBudget + r.lifeDeficit) * (i + 1) / dim);
   v.innerHTML = `
    <h1>${mLabel(mk)}家庭支出 ${yen(r.hhTotal)}，${verdict}</h1>
-   <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭預算外提撥 ${yen(m.hhAllot)}</p>
+   <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭基金 ${yen(m.hhAllot)}</p>
    <div class="grid g4" style="margin-bottom:24px">
     ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeBudget)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}`, r.lifeRemain)}
     ${kpi('飲食 每日平均', yen(r.avgFood), `每日預算 ${yen(r.foodDaily)} · ${r.foodOver > 0 ? '透支 ' + yen(r.foodOver) : '結餘 ' + yen(-r.foodOver)}`, -r.foodOver)}
     ${kpi('Pu 應付累計', yen(r.puCum), `本月 ${yen(r.puMonth, true)}${m.repay ? ` · 已還 ${yen(m.repay)}` : ''}`)}
-    ${ME === 'L' ? kpi('個人本月收支', yen(r.balance), `年累計 ${yen(r.ytd)}`, r.balance) : kpi('個人本月收支', yen(r.balanceP), `年累計 ${yen(r.ytdP)}`, r.balanceP)}
+    ${ME === 'L' ? kpi('個人本月收支平衡', yen(r.balance), `年累計 ${yen(r.ytd)}`, r.balance) : kpi('個人本月收支平衡', yen(r.balanceP), `年累計 ${yen(r.ytdP)}`, r.balanceP)}
    </div>
    <div class="grid g2" style="align-items:start">
     <section class="card"><h2>生活費預算</h2>
@@ -1578,7 +1585,7 @@ function viewAnalysis(v) {
 
 // ================= month settings =================
 function listEditor(id, rows, cols, title, addLabel) {
-  return `<section class="card"><h2>${esc(title)}</h2><div class="scroll"><table class="${id}"><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.t)}</th>`).join('')}<th></th></tr></thead><tbody>
+  return `<section class="card"><h2>${esc(title)}</h2><div class="scroll"><table class="${id} ed"><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.t)}</th>`).join('')}<th></th></tr></thead><tbody>
   ${rows.map((row, i) => `<tr data-i="${i}">${cols.map(c => `<td ${c.opts ? 'style="width:110px"' : c.r ? 'style="width:120px"' : ''}>${c.opts ? `<select class="cell" data-f="${c.f}">${c.opts.map(([k, t]) => `<option value="${k}" ${String(row[c.f] ?? '') === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : `<input class="cell ${c.r ? 'r' : ''}" data-f="${c.f}" ${c.type ? `type="${c.type}"` : ''} ${c.r ? 'inputmode="decimal"' : ''} value="${esc(c.r && row[c.f] != null ? Math.round(row[c.f] * 100) / 100 : (row[c.f] ?? ''))}">`}</td>`).join('')}<td style="width:40px"><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
   </tbody></table></div><button class="btn ghost sm" data-addrow="${id}" style="margin-top:8px">${esc(addLabel)}</button></section>`;
 }
@@ -1600,27 +1607,27 @@ function viewMonth(v) {
   const fixedSum = (m.fixed || []).reduce((s, f) => s + (+f.a || 0), 0);
   if (m.lifeTotal == null) m.lifeTotal = (+m.budgetTotal || 0) - (+m.hhAllot || 0);
   const lifeT = +m.lifeTotal || 0, spendB = lifeT - fixedSum;
-  v.innerHTML = `<h1>${mLabel(mk)}預算與固定支出</h1><p class="lede">家庭總預算 ${yen(m.budgetTotal)} ＝ 生活費 ${yen(lifeT)}（共同固定支出 ${yen(fixedSum)} ＋ 生活支出 ${yen(spendB)}）＋ 家庭預算外 ${yen(m.hhAllot)}</p>
+  v.innerHTML = `<h1>${mLabel(mk)}預算與固定支出</h1><p class="lede">家庭總預算 ${yen(m.budgetTotal)} ＝ 生活費 ${yen(lifeT)}（共同固定支出 ${yen(fixedSum)} ＋ 可支配預算 ${yen(spendB)}）＋ 家庭基金 ${yen(m.hhAllot)}</p>
    ${budgetCheckHTML(m, r)}
    <section class="card"><h2>預算編列</h2><div class="grid g4">
-    <label class="field">家庭總預算（自動）<input class="inp num" value="${esc(yen(m.budgetTotal))}" readonly tabindex="-1" style="background:var(--panel)"><span class="note">＝ 生活費 ＋ 家庭預算外</span></label>
-    ${num('lifeTotal', '生活費預算', lifeT, '＝ 共同固定支出 ＋ 生活支出')}
-    ${num('lifeSpend', '生活支出預算', spendB, `＝ 生活費 − 共同固定支出 ${yen(fixedSum)}`)}
-    ${num('hhAllot', '家庭預算外提撥', m.hhAllot, '另外存起來，不算進生活費')}</div></section>
-   <section class="card" style="margin-top:20px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">生活支出細項預算</h2><span class="note" id="catSum"></span></div>
+    <label class="field">家庭總預算（自動）<input class="inp num" value="${esc(yen(m.budgetTotal))}" readonly tabindex="-1" style="background:var(--panel)"><span class="note">＝ 生活費 ＋ 家庭基金</span></label>
+    ${num('lifeTotal', '生活費預算', lifeT, '＝ 共同固定支出 ＋ 可支配預算')}
+    ${num('lifeSpend', '可支配預算', spendB, `＝ 生活費 − 共同固定支出 ${yen(fixedSum)}`)}
+    ${num('hhAllot', '家庭基金', m.hhAllot, '另外存起來，不算進生活費')}</div></section>
+   <section class="card" style="margin-top:20px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">可支配細部預算</h2><span class="note" id="catSum"></span></div>
     <div class="grid g4">${cats.map(c => `<label class="field"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}${r.cat[c].deficit ? ` <span class="neg">（結轉 ${yen(r.cat[c].deficit)}）</span>` : ''}</span><input class="inp num" data-cat="${esc(c)}" inputmode="decimal" value="${esc(m.cats[c] || 0)}"></label>`).join('')}</div></section>
-   <section class="card" style="margin-top:20px"><h2>收入與個人提撥</h2><div class="grid g4">${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${ME === 'L' ? num('psAllot', '個人預算外提撥', m.psAllot) : num('psAllotP', '個人預算外提撥', m.psAllotP)}${num('repay', 'Pu 本月償還', m.repay)}${ME === 'L' ? num('retain', '收入保留', m.retain) : ''}</div></section>
+   <section class="card" style="margin-top:20px"><h2>收入與個人提撥</h2><div class="grid g4">${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${ME === 'L' ? num('psAllot', '個人預算外提撥', m.psAllot) : num('psAllotP', '個人預算外提撥', m.psAllotP)}${num('repay', 'Pu 本月償還', m.repay)}</div></section>
    <div class="grid g2" style="margin-top:20px;align-items:start">
     ${listEditor('fx', m.fixed, fCols, `共同固定支出 ${yen(r.fixedTotal)}`, '＋ 新增項目')}
     ${ME === 'L' ? listEditor('pf', m.personalFixed, pCols, `個人固定支出 ${yen(r.pFixed)}`, '＋ 新增訂閱') : ''}
    </div>
-   <div class="grid g2" style="margin-top:20px;align-items:start">${listEditor('adv', m.advances, aCols, '幫 Pu 代墊（加到應付累計）', '＋ 新增代墊')}
-    <section class="card"><h2>建立下個月</h2><p class="note">新月份會複製本月的生活費、家庭預算外、細項預算、收入、提撥與兩份固定支出清單；記帳時若該月不存在也會自動建立。</p><button class="btn" id="mkNext">建立 ${mLabel(nextMk(mk))}</button>
+   <div class="grid g2" style="margin-top:20px;align-items:start">
+    <section class="card"><h2>建立下個月</h2><p class="note">新月份會複製本月的生活費、家庭基金、可支配細部預算、收入、提撥與兩份固定支出清單；記帳時若該月不存在也會自動建立。</p><button class="btn" id="mkNext">建立 ${mLabel(nextMk(mk))}</button>
     <h3 style="margin-top:16px">刪除這個月</h3><button class="btn ghost sm" id="delMonth" style="color:var(--red)">刪除 ${mLabel(mk)} 全部資料</button></section></div>`;
   const LIMITED = new Set(['lifeTotal', 'lifeSpend', 'hhAllot', 'psAllot', 'psAllotP']); // 收入、償還不擋，只顯示警告
   const updSum = () => { // 即時顯示目前輸入的細項合計
     const tot = [...v.querySelectorAll('[data-cat]')].reduce((s, el) => s + evalExpr(el.value), 0); const left = spendB - tot;
-    $('#catSum').innerHTML = `細項合計 <b class="num">${yen(tot)}</b> ／ 生活支出預算 ${yen(spendB)} · ${left >= 0 ? `還可分配 <b class="num">${yen(left)}</b>` : `<span class="neg">超過 ${yen(-left)}</span>`}`;
+    $('#catSum').innerHTML = `細項合計 <b class="num">${yen(tot)}</b> ／ 可支配預算 ${yen(spendB)} · ${left >= 0 ? `還可分配 <b class="num">${yen(left)}</b>` : `<span class="neg">超過 ${yen(-left)}</span>`}`;
   };
   v.querySelectorAll('[data-m]').forEach(el => el.onchange = () => { const f = el.dataset.m, val = evalExpr(el.value);
     const patch = f === 'lifeSpend' ? { lifeTotal: val + fixedSum } : { [f]: val };
@@ -1633,7 +1640,6 @@ function viewMonth(v) {
   updSum();
   bindList(v, 'fx', m.fixed, fCols, () => { ch(); render(); }, { n: '', a: 0, p: 'L' }); // 固定支出變動 → 生活支出預算跟著變（生活費不變）
   if (ME === 'L') bindList(v, 'pf', m.personalFixed, pCols, ch, { n: '', a: 0 });
-  bindList(v, 'adv', m.advances, aCols, ch, { n: '', d: todayStr(), a: 0 });
   $('#mkNext').onclick = () => { const n = nextMk(mk); if (S.months[n]) { toast('已經存在'); } else { ensureMonth(n); touchMonth(n); } S.cur = n; render(); };
   $('#delMonth').onclick = () => ask(`刪除 ${mLabel(mk)}？`, `會刪除這個月的 ${m.tx.length} 筆明細與所有設定，之後月份的結轉會重新計算。`, '刪除', async () => { delete S.months[mk]; recompute(); await removeMonthDoc(mk).catch(e => toast('刪除失敗')); S.cur = monthKeys().slice(-1)[0] || mkOf(todayStr()); render(); }, true);
 }
@@ -1650,14 +1656,14 @@ function budgetIssues(m, r) {
   const me = ME === 'P' ? { name: 'Pu', inc: incP, sh: 1 - sL, ps: n(m.psAllotP) } : { name: 'Liang', inc: incL, sh: sL, ps: n(m.psAllot) };
   const total = lifeT + n(m.hhAllot); const need = total * me.sh + me.ps;
   const out = [];
-  if (life > room + 0.5) out.push({ k: 'life', over: life - room, msg: `生活支出細項合計 ${yen(life)} 超過生活支出預算 ${yen(room)}（生活費 ${yen(lifeT)} − 共同固定支出 ${yen(fixed)}），多了 ${yen(life - room)}` });
-  if (need > me.inc + 0.5) out.push({ k: 'inc', over: need - me.inc, msg: `${me.name}：家庭總預算（生活費＋家庭預算外）分攤 ${yen(total * me.sh)}（${Math.round(me.sh * 100)}%）＋ 個人預算外提撥 ${yen(me.ps)} ＝ ${yen(need)}，超過收入 ${yen(me.inc)}，多了 ${yen(need - me.inc)}` });
+  if (life > room + 0.5) out.push({ k: 'life', over: life - room, msg: `可支配細部預算合計 ${yen(life)} 超過可支配預算 ${yen(room)}（生活費 ${yen(lifeT)} − 共同固定支出 ${yen(fixed)}），多了 ${yen(life - room)}` });
+  if (need > me.inc + 0.5) out.push({ k: 'inc', over: need - me.inc, msg: `${me.name}：家庭總預算（生活費＋家庭基金）分攤 ${yen(total * me.sh)}（${Math.round(me.sh * 100)}%）＋ 個人預算外提撥 ${yen(me.ps)} ＝ ${yen(need)}，超過收入 ${yen(me.inc)}，多了 ${yen(need - me.inc)}` });
   return { out, life, room, need, me };
 }
 function budgetCheckHTML(m, r) {
   const b = budgetIssues(m, r);
   if (b.out.length) return `<div class="banner" style="display:grid;gap:4px"><b>預算超出上限</b>${b.out.map(x => `<span>${esc(x.msg)}</span>`).join('')}</div>`;
-  return `<p class="note" style="margin:0 0 12px">預算檢查 ✓ 生活支出細項 ${yen(b.life)} ／ 生活支出預算 ${yen(b.room)} · ${esc(b.me.name)}：總預算分攤＋個人預算外提撥 ${yen(b.need)} ／ 收入 ${yen(b.me.inc)}</p>`;
+  return `<p class="note" style="margin:0 0 12px">預算檢查 ✓ 可支配細部預算 ${yen(b.life)} ／ 可支配預算 ${yen(b.room)} · ${esc(b.me.name)}：總預算分攤＋個人預算外提撥 ${yen(b.need)} ／ 收入 ${yen(b.me.inc)}</p>`;
 }
 // returns an error message if changing month field(s) would create or worsen a limit violation
 function budgetBlock(m, r, patch) {
@@ -1834,7 +1840,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v28';
+const APP_VERSION = 'kk-v32';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
