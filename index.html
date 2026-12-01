@@ -1509,6 +1509,30 @@ function deleteTx(mk, id) {
     render();
   });
 }
+// ================= CSV 匯出 =================
+const csvCell = v => { const x = v == null ? '' : String(v); return /[",\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+const csvPayer = t => t.c === '還款' ? `${NM[t.p]} 還 ${t.p === 'P' ? 'Liang' : 'Pu'}` : t.by ? `${NM[t.by]} 幫 ${NM[t.p]} 付` : ({ L: 'Liang', P: 'Pu', S: 'Liang 自付', Q: 'Pu 自付' }[t.p] || t.p);
+function txCsv(rows) {
+  const head = ['日期', '分類', '子分類', '金額(JPY)', '備註', '付款人', '幣別', '原幣金額', '匯率', '專案', '收據'];
+  const body = rows.map(t => [t.d, t.c, t.sc || '', t.a, t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
+  return '﻿' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';     // BOM：讓 Excel / Numbers 正確讀中文
+}
+async function saveCsv(name, text) {
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  try { const file = new File([blob], name, { type: 'text/csv' });
+    if (isPhone() && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); toast('已匯出 ' + name);
+}
+function exportLedgerCsv(rows) {
+  if (!rows.length) { toast('沒有可匯出的紀錄'); return; }
+  const L = S.ledger; const scope = L.scope === 'year' ? S.cur.slice(0, 4) : S.cur; const filt = L.cat || L.payer || L.proj || L.q ? '-篩選' : '';
+  saveCsv(`家計簿-${scope}${filt}.csv`, txCsv([...rows].sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0)));
+}
+function exportAllCsv() {
+  const rows = []; for (const k of monthKeys()) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push(t);
+  if (!rows.length) { toast('沒有可匯出的紀錄'); return; }
+  rows.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0); saveCsv(`家計簿-全部明細-${todayStr()}.csv`, txCsv(rows));
+}
 function viewLedger(v) {
   const L = S.ledger; const rows = ledgerRows(); const total = rows.reduce((s, t) => s + t.a, 0);
   const catOpts = t => catOptions(t.c, t.sc);
@@ -1522,7 +1546,7 @@ function viewLedger(v) {
      <select class="inp" id="fPay" style="width:auto"><option value="">全部付款人</option>${payers().map(([k]) => `<option value="${k}" ${L.payer === k ? 'selected' : ''}>${payerName(k)}</option>`).join('')}</select>
      ${projList().length ? `<select class="inp" id="fProj" style="width:auto"><option value="">全部專案</option><option value="-" ${L.proj === '-' ? 'selected' : ''}>未指定專案</option>${projList().map(p => `<option value="${esc(p.id)}" ${L.proj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
      <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
-     ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}
+     ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}<button class="btn ghost" id="expCsv">匯出 CSV</button>
    </div>
    ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || catLabel(t))}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
     : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}<th>專案</th>${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
@@ -1554,6 +1578,7 @@ function viewLedger(v) {
     m.tx.push({ id: uid(), d, c: '飲食', sc: subsOf('飲食')[0], a: 0, n: '', p: 'L' }); touchMonth(mk); L.sort = 'd'; L.dir = -1; L.scope = 'month'; L.q = ''; L.cat = ''; L.payer = ''; render();
     const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
   };
+  $('#expCsv').onclick = () => exportLedgerCsv(rows);
   const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t子分類\t金額\t備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, t.c, t.sc || '', t.a, t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
   v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
 }
@@ -1996,7 +2021,7 @@ function viewSettings(v) {
     <label class="field">記帳時可選的幣別（ISO 代碼，逗號分隔）<input class="inp" id="stCur" value="${esc(curList().join(', '))}"></label>
     ${fxTableHTML()}
     <p class="note">外幣紀錄會換算成日圓計入預算與分攤，同時保留原幣金額與當時的匯率。匯率依「消費日期」：每個日期第一次用到外幣時查一次那天的匯率（今天用 open.er-api.com；過去日期用 currency-api 的歷史匯率），之後同一天的外幣都沿用同一份，並同步給另一台裝置。查不到時（例如離線）先用最接近的日期的匯率並標為「暫定」，查到那天的匯率後自動更新。</p></section>
-   <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
+   <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="expAllCsv">匯出全部明細 CSV</button><button class="btn ghost" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
    <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
    <p class="note">App 版本 ${APP_VERSION} · 裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
   bindMeSeg(v);
@@ -2014,6 +2039,7 @@ function viewSettings(v) {
   const keep = () => { const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim(); if (url === SY.url && tok === SY.token) return; if (url !== SY.url) { SY.seq = 0; SY.revs = {}; } SY.url = url; SY.token = tok; saveLocal(); updSync(); };
   $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
   $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
+  $('#expAllCsv').onclick = exportAllCsv;
   $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
@@ -2021,7 +2047,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v35';
+const APP_VERSION = 'kk-v36';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
