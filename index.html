@@ -110,7 +110,7 @@ select.cell{-webkit-appearance:none;appearance:none;padding-right:22px;backgroun
 /* quick add */
 .slip{max-width:520px;margin:0 auto;display:grid;gap:10px}
 .mrow{display:flex;gap:6px;align-items:center}.mrow .chips{flex-wrap:nowrap;flex:none}.mrow .projsel{flex:1;width:auto}
-.drow{flex-wrap:nowrap;align-items:center}#dDate{min-height:36px}
+.drow{flex-wrap:nowrap;align-items:center}.nrow{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:8px}#dDate{min-height:36px}
 .sugg{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -4px;padding:0 4px}.sugg::-webkit-scrollbar{display:none}.sugg .chip{flex:none}
 .recent .amt{color:var(--ink)}.recent .amt.in{color:var(--slate)}
 .amount{display:flex;align-items:baseline;justify-content:flex-end;gap:6px;border-bottom:2px solid var(--ink);padding:6px 4px}
@@ -182,7 +182,7 @@ select.cell{-webkit-appearance:none;appearance:none;padding-right:22px;backgroun
  .save{min-height:46px;font-size:17px}
  .slip .chip{min-height:32px;padding:3px 10px;font-size:14px}
  .slip select.projsel{min-height:32px;font-size:16px;padding:0 6px}
- .slip #dNote{min-height:36px;padding:5px 10px}.slip #dDate{min-height:32px;padding:3px 8px}
+ .slip #dNote,.slip #dShop{min-height:36px;padding:5px 10px}.slip #dDate{min-height:32px;padding:3px 8px}
  .slip .sugg:empty{display:none}
  .stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:8px 0;border-bottom:1px solid var(--line)}
  .stack td{border:0;padding:2px 0}
@@ -442,13 +442,21 @@ const SUB_RULES = [
 const SUB_FALLBACK = ['食材', '日用品', '雜費'];
 function guessSub(c, t, list = subsOf(c)) {
   if (!list.length) return undefined;
-  const txt = [t.n, t.store, ...(t.items || [])].filter(Boolean).join(' ').replace(/洗衣服?|洗濯|衣架|ハンガー/g, ' '); // 洗衣 ≠ 衣物
+  const txt = [t.n, t.shop, t.store, ...(t.items || [])].filter(Boolean).join(' ').replace(/洗衣服?|洗濯|衣架|ハンガー/g, ' '); // 洗衣 ≠ 衣物
   if (list.includes('油資') && list.includes('停車/高速') && /🚗|🚙|車/.test(txt) && !SUB_RULES.some(([k, re]) => list.includes(k) && re.test(txt) && k !== '油資')) return (+t.a || 0) >= 3000 ? '油資' : '停車/高速';
   for (const [k, re] of SUB_RULES) if (list.includes(k) && re.test(txt)) return k;
   if (list.includes('停車/高速') && list.includes('電車/巴士')) return (+t.a || 0) < 1000 ? '停車/高速' : '電車/巴士'; // 交通：沒有備註時小額多半是停車
   return list.find(x => SUB_FALLBACK.includes(x)) || list[0];
 }
 function eachTx(fn) { const touched = []; for (const k of monthKeys()) { let ch = false; for (const t of S.months[k].tx || []) if (fn(t, k)) ch = true; if (ch) { persist('m', k); touched.push(k); } } return touched; }
+const noteOf = t => [t.shop, t.n].filter(Boolean).join(' · ');
+function migrateShop() { // 收據辨識的舊紀錄：備註「店名：品項」拆成店家與品項
+  eachTx(t => { if (!t.ai || t.shop || !t.n || t.c === '報帳' && t.st) return false;
+    const i = t.n.indexOf('：');
+    if (i > 0) { t.shop = t.n.slice(0, i).trim(); t.n = t.n.slice(i + 1).trim(); return true; }
+    if (/、/.test(t.n)) return false; // 只有品項
+    const m = t.n.match(/^(.*?)(（[\d/]+%）)$/); t.shop = (m ? m[1] : t.n).trim(); t.n = m ? m[2] : ''; return true; });
+}
 function migrateSubs() { // 舊設定加上預設子分類；沒有子分類的紀錄依備註自動對應
   const st = S.meta.settings; if (!st) return;
   if (!st.subCats) { st.subCats = Object.fromEntries(st.lifeCats.map(c => [c, [...(DEFAULT_SUBS[c] || [])]])); persist('x', 'settings'); }
@@ -541,7 +549,7 @@ async function syncNow(round = 0) {
   } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
   finally {
     syncing = false; saveLocal();
-    if (changed) { migrateReimb(); migrateBudget(); migrateSubs(); fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
+    if (changed) { migrateReimb(); migrateBudget(); migrateSubs(); migrateShop(); fxReconcile(); recompute(); if (!S.loaded) { S.loaded = true; } softRender(); }
     updSync();
     if (again && round < 3) syncNow(round + 1); else if (pendingCount() && !SY.err) scheduleSync(5000);
     if (!SY.err && typeof processReceipts === 'function') processReceipts();
@@ -551,7 +559,7 @@ async function syncNow(round = 0) {
 function connect() {
   const L = ls.get(LS_DATA, null);
   if (L) { S.months = L.months || {}; Object.assign(S.meta, L.meta || {}); }
-  migrateReimb(); migrateBudget(); migrateSubs();
+  migrateReimb(); migrateBudget(); migrateSubs(); migrateShop();
   S.loaded = true; boot(); updSync();
   try { navigator.storage?.persist?.(); } catch { }
   addEventListener('online', () => { syncNow(); fxFillPending(); });
@@ -1018,11 +1026,11 @@ async function addFromReceipt(it, res) {
   const multi = parts.length > 1;
   const mk = mkOf(d); const m = ensureMonth(mk); const added = [];
   for (const p of parts) {
-    let n = store;
-    if (p.items.length && n.length < 24) n = (n ? n + '：' : '') + p.items.slice(0, 3).join('、');
+    let n = p.items.slice(0, 3).join('、');
     if (multi && p.rates.length) n += `（${p.rates.join('/')}%）`;
     const fa = Math.round(p.a * 100) / 100;
     const t = { id: uid(), d, c: p.c, a: rate ? Math.round(fa * rate.fx) : fa, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
+    if (store) t.shop = store.slice(0, 40);
     if (subsOf(t.c).length) t.sc = subsOf(t.c).includes(p.sub) ? p.sub : guessSub(t.c, { n: store, items: p.items, a: t.a });
     if (it.by) t.by = it.by;
     if (pj) t.pj = pj;
@@ -1105,7 +1113,7 @@ async function settleUpload(p, file) {
   toast('辨識銷賬資料中…');
   try {
     const data = isPdf ? await fileB64(file) : await shrinkImage(file, 2000, 0.85);
-    const items = projStats(p.id).items.filter(t => !t.sd).map(t => ({ id: t.id, d: t.d, n: t.n || '', a: t.a }));
+    const items = projStats(p.id).items.filter(t => !t.sd).map(t => ({ id: t.id, d: t.d, n: noteOf(t), a: t.a }));
     const res = await apiLong({ op: 'settle', file: data, mime: isPdf ? 'application/pdf' : 'image/jpeg', name: file.name || '', project: p.name, items, today: todayStr() });
     settleModal(p, res);
   } catch (e) {
@@ -1134,7 +1142,7 @@ function settleModal(p, res) {
    ${res.err ? `<p class="note neg" style="margin:0">${esc(res.err)}</p>` : ''}${res.title ? `<p class="note" style="margin:0">辨識結果：${esc(res.title)}${res.kind ? '（' + esc(res.kind) + '）' : ''}</p>` : ''}
    <p class="note" style="margin:0">目前代墊 ${yen(st.spent)} · 已銷賬 ${yen(st.settled)}${st.wo ? ` · 已轉支出 ${yen(st.wo)}` : ''} · 未銷 <b>${yen(st.open)}</b>${joint ? ' · 共同報帳：共同項目兩人平分，自付項目歸本人' : loose ? ' · 未指定專案：共同項目依收入比例分攤，自付項目歸本人' : ''}</p>
    <div><div class="note" style="margin-bottom:4px">這次銷掉哪些項目？（核准金額可改）</div>
-    ${open.length ? `<table style="font-size:14px"><tbody>${open.map(t => `<tr><td style="width:28px"><input type="checkbox" data-it="${esc(t.id)}" ${pick.has(t.id) ? 'checked' : ''} aria-label="選取"></td><td>${esc(t.n || '（無備註）')}${tagOf(t)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(txPayer(t))} · 代墊 ${yen(t.a)}</span></td><td style="width:120px"><input class="cell r" data-ap="${esc(t.id)}" inputmode="decimal" value="${esc(appr[t.id] ?? Math.round(t.a))}" aria-label="核准金額"></td></tr>`).join('')}</tbody></table>` : '<p class="note">沒有未銷的項目，這次會記成一筆整體入帳。</p>'}
+    ${open.length ? `<table style="font-size:14px"><tbody>${open.map(t => `<tr><td style="width:28px"><input type="checkbox" data-it="${esc(t.id)}" ${pick.has(t.id) ? 'checked' : ''} aria-label="選取"></td><td>${esc(noteOf(t) || '（無備註）')}${tagOf(t)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(txPayer(t))} · 代墊 ${yen(t.a)}</span></td><td style="width:120px"><input class="cell r" data-ap="${esc(t.id)}" inputmode="decimal" value="${esc(appr[t.id] ?? Math.round(t.a))}" aria-label="核准金額"></td></tr>`).join('')}</tbody></table>` : '<p class="note">沒有未銷的項目，這次會記成一筆整體入帳。</p>'}
     ${lines.length ? `<details><summary class="note">辨識到的精算明細（${lines.length} 項）</summary><table style="font-size:13px"><tbody>${lines.map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${yen(l.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}</div>
    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><label class="field">這次入帳金額（日圓）<input class="inp num" id="sA" inputmode="decimal" value="${esc(res.amount ? Math.round(res.amount) : '')}"></label><label class="field">入帳日期<input class="inp" type="date" id="sD" value="${esc(/^\d{4}-\d\d-\d\d$/.test(res.date || '') ? res.date : todayStr())}"></label></div>
    <div><div class="note" style="margin-bottom:4px">${joint ? '共同項目的入帳到誰的帳戶（不論誰收到都平分；自付項目的錢自動歸本人）' : loose ? '共同項目的入帳到誰的帳戶（和代墊時的付款人一致；自付項目的錢自動歸本人）' : '入帳到誰的帳戶（和代墊時的付款人一致，才會扣到對的報帳餘額）'}</div><div class="seg" style="grid-template-columns:repeat(${split ? 2 : 3},minmax(0,1fr))">${payBtns}</div></div>
@@ -1205,7 +1213,7 @@ function viewUnassigned(v) {
   const un = unassignedReimb(); const sp = un.filter(t => t.a > 0).reduce((s, t) => s + t.a, 0), got = un.filter(t => t.a < 0).reduce((s, t) => s - t.a, 0);
   const grp = [['共同（Liang 付／Pu 付）', t => t.p === 'L' || t.p === 'P'], [`${ME === 'P' ? 'Pu' : 'Liang'} 個人（自付）`, t => t.p === MYSELF()]].map(([n, f]) => { const ts = un.filter(f); return { n, ts, bal: ts.reduce((s, t) => s + t.a, 0) }; }).filter(g => g.ts.length);
   const rp = projList().filter(p => p.type === 'r' && !p.closed);
-  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || '（無備註）')}${t.a < 0 ? (t.wo ? ' <span class="pill x">差額轉支出</span>' : ' <span class="pill g">入帳</span>') : t.sd ? ` <span class="pill g">已銷${t.sa != null && Math.round(t.sa) !== Math.round(t.a) ? ' ' + yen(t.sa) : ''}</span>` : ' <span class="pill r">未銷</span>'}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span>${rp.length && !t.st && !t.wo && !t.sd ? `<br><select class="cell" data-assign="${esc(t.mk)}|${esc(t.id)}" style="width:auto;min-height:28px;font-size:13px;padding:2px 6px;border-color:var(--line)"><option value="">加入報帳專案…</option>${rp.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.joint ? '（共同）' : ''}</option>`).join('')}</select>` : ''}</span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
+  const row = t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || '（無備註）')}${t.a < 0 ? (t.wo ? ' <span class="pill x">差額轉支出</span>' : ' <span class="pill g">入帳</span>') : t.sd ? ` <span class="pill g">已銷${t.sa != null && Math.round(t.sa) !== Math.round(t.a) ? ' ' + yen(t.sa) : ''}</span>` : ' <span class="pill r">未銷</span>'}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span>${rp.length && !t.st && !t.wo && !t.sd ? `<br><select class="cell" data-assign="${esc(t.mk)}|${esc(t.id)}" style="width:auto;min-height:28px;font-size:13px;padding:2px 6px;border-color:var(--line)"><option value="">加入報帳專案…</option>${rp.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.joint ? '（共同）' : ''}</option>`).join('')}</select>` : ''}</span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
   v.innerHTML = `<button class="btn ghost sm" id="pjBack">‹ 所有專案</button>
    <h1 style="margin-top:12px">未指定專案的報帳</h1>
    <p class="lede">分類「報帳」但還沒有專案的紀錄。代墊為正、入帳為負；可以直接加入報帳專案，之後在專案裡分次銷賬。</p>
@@ -1250,7 +1258,7 @@ function viewProjDetail(v, p) {
   const sMap = Object.fromEntries(st.tx.filter(t => t.st).map(t => [t.id, t]));
   const row = t => { const s = t.sd && sMap[t.sd];
     const tag = r && t.c === '報帳' && t.a > 0 ? (t.sd ? `<span class="pill g">已銷${t.sa != null && Math.round(t.sa) !== Math.round(t.a) ? ' ' + yen(t.sa) : ''}${s ? ' · ' + esc(s.d.slice(5)) : ''}</span>` : '<span class="pill r">未銷</span>') : '';
-    return `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)} ${tag}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(catLabel(t))}${t.st ? ' · 銷賬' : ''}${t.wo ? ' · 差額轉支出' : ''}${t.r ? ' · 有附件' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`; };
+    return `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || t.c)} ${tag}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(catLabel(t))}${t.st ? ' · 銷賬' : ''}${t.wo ? ' · 差額轉支出' : ''}${t.r ? ' · 有附件' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`; };
   const openItems = st.items.filter(t => !t.sd), doneItems = st.items.filter(t => t.sd), others = st.tx.filter(t => !(t.c === '報帳' && t.a > 0));
   const jt = joint ? (() => { const L = st.by.L, P = st.by.P; const net = (L.paid - L.got) - (P.paid - P.got); return `<section class="panel" style="margin:0 0 16px;display:grid;gap:6px"><h3 style="margin:0">共同報帳：兩人平分</h3><table style="font-size:14px"><thead><tr><th></th><th class="r">代墊</th><th class="r">收到銷賬</th><th class="r">淨支出</th></tr></thead><tbody>
      <tr><td>Liang</td><td class="r num">${yen(L.paid)}</td><td class="r num">${yen(L.got)}</td><td class="r num">${yen(L.paid - L.got)}</td></tr><tr><td>Pu</td><td class="r num">${yen(P.paid)}</td><td class="r num">${yen(P.got)}</td><td class="r num">${yen(P.paid - P.got)}</td></tr>${[['S', 'Liang 自付項目'], ['Q', 'Pu 自付項目']].filter(([k]) => st.by[k].paid || st.by[k].got).map(([k, n]) => `<tr class="mute"><td>${n}（不平分）</td><td class="r num">${yen(st.by[k].paid)}</td><td class="r num">${yen(st.by[k].got)}</td><td class="r num">${yen(st.by[k].paid - st.by[k].got)}</td></tr>`).join('')}</tbody></table>
@@ -1267,7 +1275,7 @@ function viewProjDetail(v, p) {
      ${doneItems.length ? `<section class="card" style="margin-top:12px"><h2>已銷項目（${doneItems.length}）</h2><ul class="recent">${doneItems.slice().reverse().map(row).join('')}</ul></section>` : ''}
      ${others.length ? `<section class="card" style="margin-top:12px"><h2>銷賬與其他紀錄</h2><ul class="recent">${others.slice().reverse().map(row).join('')}</ul></section>` : ''}`
     : `<section class="card" style="margin-top:12px"><h2>紀錄</h2><ul class="recent">${st.tx.slice().reverse().map(row).join('') || '<li class="mute">還沒有紀錄。記帳時選這個專案，或在明細修改紀錄的專案。</li>'}</ul></section>`}
-   ${un.length ? `<details class="card" style="margin-top:20px"><summary><b>加入未指定專案的報帳紀錄（${un.length}）</b></summary><ul class="recent">${un.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(payerName(t.p))}</span></span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span><button class="btn sm ghost" data-link="${esc(t.mk)}|${esc(t.id)}">加入</button></li>`).join('')}</ul></details>` : ''}
+   ${un.length ? `<details class="card" style="margin-top:20px"><summary><b>加入未指定專案的報帳紀錄（${un.length}）</b></summary><ul class="recent">${un.map(t => `<li><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || t.c)}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(payerName(t.p))}</span></span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}</span><button class="btn sm ghost" data-link="${esc(t.mk)}|${esc(t.id)}">加入</button></li>`).join('')}</ul></details>` : ''}
    ${ev ? `<div style="margin-top:20px"><h2>報帳清單（舊資料）</h2><div id="evs">${legacyEvHTML(ev, ei)}</div></div>` : ''}
    <div class="toolbar" style="margin-top:28px"><button class="btn ghost" id="pjClose">${p.closed ? '重新開啟專案' : '結案'}</button><button class="btn ghost" id="pjDel" style="color:var(--red)">刪除專案</button></div>`;
   $('#pjBack').onclick = () => { S.projSel = null; render(); };
@@ -1315,10 +1323,11 @@ function evalExpr(s) {
   if (!s) return 0; const t = s.replace(/[^0-9.+\-]/g, ''); const m = t.match(/[+\-]?[0-9.]+/g); if (!m) return 0;
   return Math.round(m.reduce((a, x) => a + (parseFloat(x) || 0), 0) * 100) / 100;
 }
-function noteSuggest(cat, sc) {
-  const cnt = {}; for (const k of monthKeys().slice(-4)) for (const t of S.months[k].tx) if (t.n && t.c === cat && (!sc || t.sc === sc)) cnt[t.n] = (cnt[t.n] || 0) + 1;
-  return Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 8).map(x => x[0]);
+function noteSuggest(cat, sc) { // 常用店家；沒有店家的舊紀錄用備註
+  const cnt = {}; for (const k of monthKeys().slice(-4)) for (const t of S.months[k].tx) { if (t.c !== cat || (sc && t.sc !== sc)) continue; const key = t.shop ? 's\u0001' + t.shop : t.n ? 'n\u0001' + t.n : ''; if (key) cnt[key] = (cnt[key] || 0) + 1; }
+  return Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k]) => { const [f, v] = k.split('\u0001'); return { f, v }; });
 }
+function shopDatalist() { const s = new Set(); for (const k of monthKeys()) for (const t of S.months[k].tx || []) if (t.shop) s.add(t.shop); return `<datalist id="shopList">${[...s].sort().map(x => `<option value="${esc(x)}">`).join('')}</datalist>`; }
 function viewAdd(v) {
   const D = S.draft; const mk = mkOf(D.d); const r = RES[mk]; const food = r?.cat['飲食'];
   if (!D.cur) D.cur = 'JPY';
@@ -1349,8 +1358,8 @@ function viewAdd(v) {
      <button class="chip" data-day="${yest}" aria-pressed="${D.d === yest}">昨天</button>
      <input type="date" class="inp" id="dDate" value="${esc(D.d)}" style="width:auto;flex:1">
    </div>
-   <input class="inp" id="dNote" placeholder="備註（店名、項目…）" value="${esc(D.n)}" autocomplete="off">
-   <div class="srow">${dSubs.length && D.mode !== 'rep' ? `<div class="chips subs" role="group" aria-label="子分類">${dSubs.map(x => `<button class="chip" data-sub="${esc(x)}" aria-pressed="${D.sc === x}">${esc(x)}</button>`).join('')}</div>` : ''}<div class="chips sugg" id="sugg">${noteSuggest(D.c, D.sc).map(n => `<button class="chip" data-note="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>
+   <div class="nrow"><input class="inp" id="dShop" placeholder="店家" list="shopList" value="${esc(D.shop || '')}" autocomplete="off"><input class="inp" id="dNote" placeholder="品項／備註" value="${esc(D.n)}" autocomplete="off"></div>${shopDatalist()}
+   <div class="srow">${dSubs.length && D.mode !== 'rep' ? `<div class="chips subs" role="group" aria-label="子分類">${dSubs.map(x => `<button class="chip" data-sub="${esc(x)}" aria-pressed="${D.sc === x}">${esc(x)}</button>`).join('')}</div>` : ''}<div class="chips sugg" id="sugg">${noteSuggest(D.c, D.sc).map(x => `<button class="chip" data-${x.f === 's' ? 'shop' : 'note'}="${esc(x.v)}">${esc(x.v)}</button>`).join('')}</div></div>
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
    <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
    <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的自付支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? (D.p === MYSELF() ? '共同報帳裡的自付項目：只算自己的個人報帳，不和對方平分，銷賬的錢也歸自己' : '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分') : D.p === 'S' ? '自付：不分攤，計入 Liang 個人支出' : D.p === 'Q' ? '自付：只記在 Pu 個人，不分攤、不計入共同帳' : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
@@ -1358,7 +1367,7 @@ function viewAdd(v) {
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start;margin-top:-4px">從 PDF 或圖片檔辨識（可多選，每個檔案一張收據）<input type="file" accept="application/pdf,image/*" multiple id="pdfIn" hidden></label>
    ${receiptPanel()}
    <h3 style="margin-top:8px">最近新增 <span class="mute" style="font-weight:400">· 點一筆可修改</span></h3>
-   <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || catLabel(t))} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
+   <ul class="recent">${recent.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || catLabel(t))} <span class="mute" style="font-size:12px">${esc(t.d.slice(5))} · ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">還沒有紀錄</li>'}</ul>
   </div>`;
   const upd = () => { const a = evalExpr(D.expr); $('#amtVal').textContent = a.toLocaleString('ja-JP'); $('#expr').textContent = /[+\-]/.test(D.expr.slice(1)) ? D.expr : ''; $('#saveTx').textContent = saveLabel(a); const fl = $('#fxLine'); if (fl) { fl.innerHTML = fxLineHTML(D.cur, a, D.d); bindFx(fl); } };
   v.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { D.mode = b.dataset.mode; if (D.mode === 'adv' && isReimbProj(D.pj)) { D.pj = ''; ls.set('kk.pj', ''); } render(); });
@@ -1373,6 +1382,8 @@ function viewAdd(v) {
   $('#dDate').onchange = e => { if (e.target.value) { D.d = e.target.value; render(); } };
   $('#dNote').oninput = e => { D.n = e.target.value; };
   v.querySelectorAll('[data-note]').forEach(b => b.onclick = () => { D.n = b.dataset.note; $('#dNote').value = D.n; });
+  $('#dShop').oninput = e => { D.shop = e.target.value; };
+  v.querySelectorAll('[data-shop]').forEach(b => b.onclick = () => { D.shop = b.dataset.shop; $('#dShop').value = D.shop; $('#dNote').focus(); });
   const press = k => {
     if (k === '⌫') D.expr = D.expr.slice(0, -1); else if (k === 'C') D.expr = '';
     else if (k === '+' || k === '−' || k === '-') { const o = k === '+' ? '+' : '-'; D.expr = /[+\-]$/.test(D.expr) ? D.expr.slice(0, -1) + o : D.expr + o; }
@@ -1388,13 +1399,14 @@ function viewAdd(v) {
     if (D.cur !== 'JPY') { rate = rateFor(D.cur, D.d); if (!rate) { toast(`還沒有 ${mdOf(fxDate(D.d))} 的 ${D.cur} 匯率，請按「手動輸入」`); return; } a = Math.round(fa * rate.fx); }
     const mk2 = mkOf(D.d); const m = ensureMonth(mk2);
     const t = { id: uid(), d: D.d, c: isReimbProj(D.pj) ? '報帳' : D.c, a, n: D.n.trim(), p: D.p };
+    if ((D.shop || '').trim() && D.mode !== 'rep') t.shop = D.shop.trim();
     if (t.c === D.c && D.sc && subsOf(D.c).includes(D.sc)) t.sc = D.sc;
     if (D.mode === 'adv') { t.p = ME === 'P' ? 'S' : 'Q'; t.by = ME === 'P' ? 'P' : 'L'; }        // 幫對方付：算對方的自付支出，對方全額要還
     if (D.mode === 'rep') { t.c = '還款'; t.p = D.rdir; t.n = t.n || (D.rdir === 'P' ? 'Pu 還 Liang' : 'Liang 還 Pu'); }
     if (D.pj && D.mode !== 'rep') t.pj = D.pj;
     if (rate) fxStamp(t, D.cur, fa, rate);
     m.tx.push(t); S.cur = mk2; touchMonth(mk2);
-    D.expr = ''; D.n = ''; const wasMode = D.mode; D.mode = 'n'; // 代墊／還款記完回到一般
+    D.expr = ''; D.n = ''; D.shop = ''; const wasMode = D.mode; D.mode = 'n'; // 代墊／還款記完回到一般
     toast(`已記 ${wasMode === 'n' ? catLabel(t) : txPayer(t) + (t.c !== '還款' ? ' ' + catLabel(t) : '')} ${rate ? `${fmtCur(D.cur, fa)} → ${yen(a)}${rate.prov ? '（暫定匯率）' : ''}` : yen(a)}`, () => { const i = m.tx.findIndex(x => x.id === t.id); if (i >= 0) { m.tx.splice(i, 1); (m.del = m.del || []).push(t.id); touchMonth(mk2); render(); } });
     render();
   };
@@ -1482,7 +1494,7 @@ function ledgerRows() {
   if (L.cat) { const q = parseCatVal(L.cat); rows = rows.filter(t => t.c === q.c && (!q.sc || t.sc === q.sc)); }
   if (L.payer) rows = rows.filter(t => t.p === L.payer);
   if (L.proj) rows = rows.filter(t => L.proj === '-' ? !t.pj : t.pj === L.proj);
-  if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => (t.n || '').toLowerCase().includes(q) || String(t.a).includes(q) || (t.cur && (t.cur.toLowerCase().includes(q) || String(t.fa).includes(q)))); }
+  if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => noteOf(t).toLowerCase().includes(q) || String(t.a).includes(q) || (t.cur && (t.cur.toLowerCase().includes(q) || String(t.fa).includes(q)))); }
   const k = L.sort; rows.sort((a, b) => (a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0) * L.dir || (a.id < b.id ? 1 : -1) * L.dir * -1);
   return rows;
 }
@@ -1503,7 +1515,7 @@ function deleteTx(mk, id) {
     else if (x.ws === id) { mm.tx.splice(mm.tx.indexOf(x), 1); (mm.del = mm.del || []).push(x.id); linked.push({ k, x, rm: true }); touchMonth(k); }
   } }
   render();
-  toast(`已刪除 ${t.n || t.c} ${yen(t.a)}${linked.length ? `（${linked.filter(l => !l.rm).length} 個項目恢復未銷）` : ''}`, () => {
+  toast(`已刪除 ${noteOf(t) || t.c} ${yen(t.a)}${linked.length ? `（${linked.filter(l => !l.rm).length} 個項目恢復未銷）` : ''}`, () => {
     f.m.tx.splice(f.i, 0, t); f.m.del = f.m.del.filter(x => x !== id); touchMonth(mk);
     for (const l of linked) { const mm = S.months[l.k]; if (l.rm) { mm.tx.push(l.x); mm.del = (mm.del || []).filter(x => x !== l.x.id); } else { l.x.sd = id; if (l.sa != null) l.x.sa = l.sa; } touchMonth(l.k); }
     render();
@@ -1522,8 +1534,8 @@ function fixedRows(keys, payer) {
   return out;
 }
 function txCsv(rows) {
-  const head = ['月份', '日期', '類型', '分類', '子分類', '金額(JPY)', '備註', '付款人', '幣別', '原幣金額', '匯率', '專案', '收據'];
-  const body = rows.map(t => [t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', t.c, t.sc || '', t.a, t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
+  const head = ['月份', '日期', '類型', '分類', '子分類', '金額(JPY)', '店家', '品項／備註', '付款人', '幣別', '原幣金額', '匯率', '專案', '收據'];
+  const body = rows.map(t => [t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', t.c, t.sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
   return '﻿' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';     // BOM：讓 Excel / Numbers 正確讀中文
 }
 async function saveCsv(name, text) {
@@ -1557,13 +1569,13 @@ function viewLedger(v) {
      <select class="inp" id="fCat" style="width:auto"><option value="">全部分類</option>${(() => { const q = L.cat ? parseCatVal(L.cat) : {}; return catOptions(q.c, q.sc, { main: true }); })()}</select>
      <select class="inp" id="fPay" style="width:auto"><option value="">全部付款人</option>${payers().map(([k]) => `<option value="${k}" ${L.payer === k ? 'selected' : ''}>${payerName(k)}</option>`).join('')}</select>
      ${projList().length ? `<select class="inp" id="fProj" style="width:auto"><option value="">全部專案</option><option value="-" ${L.proj === '-' ? 'selected' : ''}>未指定專案</option>${projList().map(p => `<option value="${esc(p.id)}" ${L.proj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
-     <input class="inp" id="fQ" placeholder="搜尋備註或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
+     <input class="inp" id="fQ" placeholder="搜尋店家、品項或金額" value="${esc(L.q)}" style="width:auto;flex:1;min-width:140px">
      ${isPhone() ? '' : '<button class="btn pri" id="addRow">＋ 新增一列</button><button class="btn ghost" id="copyTsv">複製為表格</button>'}<button class="btn ghost" id="expCsv">匯出 CSV</button>
    </div>
-   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || catLabel(t))}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
-    : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('n', '備註')}<th>專案</th>${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
+   ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || catLabel(t))}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
+    : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('shop', '店家')}${th('n', '品項／備註')}<th>專案</th>${th('p', '付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
     ${rows.map(t => { const r = RES[t.mk]; const sh = t.c === '還款' ? 0 : t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
-      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:130px"><select class="cell" data-f="c">${catOpts(t)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:130px"><select class="cell" data-f="pj">${projOpts(t.pj, { none: '—' })}</select></td><td style="width:110px">${isSpecialPay(t) ? `<button class="cell" data-fxtx style="text-align:left" title="點一下修改">${esc(txPayer(t))}</button>` : `<select class="cell" data-f="p">${payOpts(t.p)}</select>`}</td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:130px"><select class="cell" data-f="c">${catOpts(t)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td style="width:140px"><input class="cell" data-f="shop" list="shopList" value="${esc(t.shop || '')}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:130px"><select class="cell" data-f="pj">${projOpts(t.pj, { none: '—' })}</select></td><td style="width:110px">${isSpecialPay(t) ? `<button class="cell" data-fxtx style="text-align:left" title="點一下修改">${esc(txPayer(t))}</button>` : `<select class="cell" data-f="p">${payOpts(t.p)}</select>`}</td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:72px;white-space:nowrap">${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
     </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
   $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
@@ -1580,8 +1592,8 @@ function viewLedger(v) {
       if (f === 'd' && !val) return;
       if (f === 'c') { const q = parseCatVal(val); updateTx(mk, id, { c: q.c, sc: q.sc }); render(); return; }
       if (f === 'pj') { const patch = { pj: val || undefined }; if (isReimbProj(val)) patch.c = '報帳'; updateTx(mk, id, patch); render(); return; }
-      updateTx(mk, id, { [f]: f === 'n' ? val.trim() : val });
-      if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[6].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
+      updateTx(mk, id, { [f]: f === 'n' ? val.trim() : f === 'shop' ? (val.trim() || undefined) : val });
+      if (f === 'a' || f === 'p') { const r = RES[mk]; const t = findTx(mk, id)?.t; if (t) el.closest('tr').children[7].textContent = (t.p === 'L' ? yen(t.a * r.sP) : t.p === 'P' ? yen(-t.a * r.sL) : ''); }
     });
     tab.addEventListener('click', e => { const fb = e.target.closest('[data-fxtx]'); if (fb) { const [mk, id] = fb.closest('tr').dataset.k.split('|'); editTxModal(mk, id); return; } const b = e.target.closest('[data-del]'); if (b) { const [mk, id] = b.closest('tr').dataset.k.split('|'); deleteTx(mk, id); } });
   }
@@ -1591,7 +1603,7 @@ function viewLedger(v) {
     const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
   };
   $('#expCsv').onclick = () => exportLedgerCsv(rows);
-  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t子分類\t金額\t備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, t.c, t.sc || '', t.a, t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
+  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t分類\t子分類\t金額\t店家\t品項／備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, t.c, t.sc || '', t.a, t.shop || '', t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
   v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
 }
 function editTxModal(mk, id) {
@@ -1602,7 +1614,7 @@ function editTxModal(mk, id) {
    ${projList().length ? `<label class="field">專案<select id="ePj">${projOpts(t.pj)}</select></label>` : ''}
    <div class="grid" style="grid-template-columns:7.5em minmax(0,1fr);gap:8px"><label class="field">幣別<select id="eCur">${curOpts(t.cur || 'JPY')}</select></label><label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.cur ? t.fa : t.a)}"></label></div>
    <div id="eFxBox" class="grid" style="gap:4px" ${t.cur ? '' : 'hidden'}><label class="field"><span id="eFxL"></span><input id="eFx" inputmode="decimal" value="${esc(t.fx || '')}"></label><div class="note" id="eYen"></div><div class="note" id="eFxOffer"></div></div>
-   <label class="field">備註<input id="eN" value="${esc(t.n)}"></label>
+   <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:8px"><label class="field">店家<input id="eShop" list="shopList" value="${esc(t.shop || '')}" autocomplete="off"></label><label class="field">品項／備註<input id="eN" value="${esc(t.n)}"></label></div>${shopDatalist()}
    ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : t.st ? '銷賬入帳，付款人由銷賬決定' : t.wo ? '差額轉支出' : '代墊：對方全額要還'}）</p>` : `<div class="seg" id="eP">${payers().map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
    ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
@@ -1633,7 +1645,7 @@ function editTxModal(mk, id) {
     };
     b.querySelector('#eD').onchange = offer;
     b.querySelector('#eSave').onclick = () => {
-      const c = curOf(); const pjEl = b.querySelector('#ePj'); const cq = parseCatVal(b.querySelector('#eC').value); const patch = { d: b.querySelector('#eD').value || t.d, c: cq.c, sc: cq.sc, n: b.querySelector('#eN').value.trim(), p };
+      const c = curOf(); const pjEl = b.querySelector('#ePj'); const cq = parseCatVal(b.querySelector('#eC').value); const patch = { d: b.querySelector('#eD').value || t.d, c: cq.c, sc: cq.sc, n: b.querySelector('#eN').value.trim(), shop: b.querySelector('#eShop').value.trim() || undefined, p };
       if (pjEl) { patch.pj = pjEl.value || undefined; if (isReimbProj(pjEl.value)) { patch.c = '報帳'; patch.sc = undefined; } }
       if (c === 'JPY') Object.assign(patch, { a: evalExpr(aIn.value), cur: undefined, fa: undefined, fx: undefined, fxd: undefined, fxp: undefined, fxe: undefined });
       else {
@@ -1663,6 +1675,8 @@ function viewAnalysis(v) {
   // notes ranking
   const byNote = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.n) { const n = t.n.replace(/[’']s\s*$/, '').trim(); byNote[n] = byNote[n] || { n, a: 0, c: 0, cat: t.c }; byNote[n].a += t.a; byNote[n].c++; }
   const top = Object.values(byNote).sort((a, b) => b.a - a.a).slice(0, 12);
+  const byShop = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.shop && visibleTx(t)) { const x = byShop[t.shop] = byShop[t.shop] || { n: t.shop, a: 0, c: 0, cats: {} }; x.a += t.a; x.c++; x.cats[t.c] = (x.cats[t.c] || 0) + t.a; }
+  const topShop = Object.values(byShop).sort((a, b) => b.a - a.a).slice(0, 12).map(x => ({ ...x, cat: Object.entries(x.cats).sort((a, b) => b[1] - a[1])[0][0] }));
   const wd = Array(7).fill(0), wdN = Array(7).fill(0); const days = new Set();
   for (const k of keys) for (const t of S.months[k].tx) if (t.c === '飲食' && isShared(t)) { const d = ENGINE.pdate(t.d); wd[d.getDay()] += t.a; days.add(t.d); }
   days.forEach(d => wdN[ENGINE.pdate(d).getDay()]++);
@@ -1678,7 +1692,8 @@ function viewAnalysis(v) {
     <div class="fig sm" id="savFig"><svg></svg></div>${legend([['Liang', 'var(--slate)'], ['Pu', 'var(--c3)']])}
     <p class="note">每月存錢 ＝ 收入 − 依收入比例分擔的共同生活費與固定支出 − 自付（預算內）− 個人固定支出（Liang）− 折舊（個人＋家庭份）− 預算外提撥（家庭份＋個人）。每年一月重新累計。</p></section>
    <div class="grid g2" style="margin-top:24px;align-items:start">
-    <section class="card"><h2>花最多的項目（依備註）</h2><table class="stack"><thead><tr><th>備註</th><th>分類</th><th class="r">次數</th><th class="r">合計</th></tr></thead><tbody>${top.map(x => `<tr><td>${esc(x.n)}</td><td><span class="sw" style="background:${catColor(x.cat)}"></span>${esc(x.cat)}</td><td class="r num">${x.c}</td><td class="r num">${yen(x.a)}</td></tr>`).join('')}</tbody></table></section>
+    <section class="card"><h2>花最多的店家</h2>${topShop.length ? `<table class="stack"><thead><tr><th>店家</th><th>主要分類</th><th class="r">次數</th><th class="r">合計</th></tr></thead><tbody>${topShop.map(x => `<tr><td>${esc(x.n)}</td><td><span class="sw" style="background:${catColor(x.cat)}"></span>${esc(x.cat)}</td><td class="r num">${x.c}</td><td class="r num">${yen(x.a)}</td></tr>`).join('')}</tbody></table>` : '<p class="mute">還沒有填店家的紀錄</p>'}</section>
+    <section class="card"><h2>花最多的品項（依品項／備註）</h2><table class="stack"><thead><tr><th>品項／備註</th><th>分類</th><th class="r">次數</th><th class="r">合計</th></tr></thead><tbody>${top.map(x => `<tr><td>${esc(x.n)}</td><td><span class="sw" style="background:${catColor(x.cat)}"></span>${esc(x.cat)}</td><td class="r num">${x.c}</td><td class="r num">${yen(x.a)}</td></tr>`).join('')}</tbody></table></section>
     <section class="card"><h2>飲食：星期別平均（有消費的日子）</h2><div class="bars">${WD.map((w, i) => { const a = wdN[i] ? wd[i] / wdN[i] : 0; const mx = Math.max(...wd.map((x, j) => wdN[j] ? x / wdN[j] : 0), 1); return `<div class="row"><span>星期${w}</span><div class="track"><div class="fill" style="width:${a / mx * 100}%;background:var(--c1)"></div></div><span class="num" style="text-align:right">${yen(a)}</span></div>`; }).join('')}</div></section>
    </div>
    ${subCards.length ? `<section class="card" style="margin-top:24px"><h2>子分類（全年）</h2><div class="grid g3" style="align-items:start">${subCards.join('')}</div><p class="note">子分類共用主分類的預算；點「明細」可依子分類篩選。</p></section>` : ''}
@@ -1809,7 +1824,7 @@ function personalReimbHTML(last) {
     .sort((a, b) => (a.key === '') - (b.key === '') || b.bal - a.bal);
   const status = (t, g) => t.a < 0 ? (t.st ? '<span class="pill g">銷賬</span>' : t.wo ? '<span class="pill x">差額轉支出</span>' : '<span class="pill g">入帳</span>')
     : g.p ? (t.sd ? `<span class="pill g">已銷${t.sa != null && Math.round(t.sa) !== Math.round(t.a) ? ' ' + yen(t.sa) : ''}</span>` : '<span class="pill r">未銷</span>') : '';
-  const item = (t, g) => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(t.n || '（無備註）')} ${status(t, g)}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span></span><span></span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
+  const item = (t, g) => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || '（無備註）')} ${status(t, g)}<br><span class="mute" style="font-size:12px">${esc(t.d)}${t.r ? ' · 有附件' : ''}</span></span><span></span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`;
   const shown = g => all || !g.p ? g.ts : g.ts.filter(t => t.a > 0 && !t.sd);
   return `<section class="card" style="margin-top:28px" id="prList">
    <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">個人報帳明細</h2>
@@ -2059,7 +2074,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v37';
+const APP_VERSION = 'kk-v38';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
