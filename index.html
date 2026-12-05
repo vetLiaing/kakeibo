@@ -448,6 +448,16 @@ function guessSub(c, t, list = subsOf(c)) {
   if (list.includes('停車/高速') && list.includes('電車/巴士')) return (+t.a || 0) < 1000 ? '停車/高速' : '電車/巴士'; // 交通：沒有備註時小額多半是停車
   return list.find(x => SUB_FALLBACK.includes(x)) || list[0];
 }
+// 收據辨識學習：修改 AI 記的分類時，把品項 → 分類記下來，下次辨識時優先套用（設定會同步到其他裝置）
+function learnHint(c, sc, n) {
+  if (!c || c === '報帳') return;
+  const names = String(n || '').replace(/（[\d/]+%）$/, '').split(/[、,，]/).map(x => x.trim()).filter(x => x.length >= 2 && x.length <= 40);
+  if (!names.length) return;
+  const st = S.meta.settings || (S.meta.settings = clone(DEFAULT_SETTINGS));
+  const keep = (st.subHints || []).filter(h => !names.includes(h[0]));
+  st.subHints = [...names.map(x => [x, c, sc || '']), ...keep].slice(0, 300);
+  persist('x', 'settings');
+}
 function eachTx(fn) { const touched = []; for (const k of monthKeys()) { let ch = false; for (const t of S.months[k].tx || []) if (fn(t, k)) ch = true; if (ch) { persist('m', k); touched.push(k); } } return touched; }
 const noteOf = t => [t.shop, t.n].filter(Boolean).join(' · ');
 function migrateShop() { // 收據辨識的舊紀錄：備註「店名：品項」拆成店家與品項
@@ -991,7 +1001,7 @@ async function processReceipts() {
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
       if (!navigator.onLine) break;
       try {
-        const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: it.mime || 'image/jpeg', cats: [...settings().lifeCats, '預算外'], subs: settings().subCats || {}, today: it.d });
+        const res = await apiLong({ op: 'receipt', img: it.b64, imgs: it.b64s || [it.b64], thumb: it.thumb || '', mime: it.mime || 'image/jpeg', cats: [...settings().lifeCats, '預算外'], subs: settings().subCats || {}, hints: (settings().subHints || []).slice(0, 200), today: it.d });
         await addFromReceipt(it, res);
         await rqDel(it.id);
       } catch (e) {
@@ -1653,6 +1663,7 @@ function editTxModal(mk, id) {
         const same = info && fx === info.fx;
         Object.assign(patch, { a: Math.round(fa * fx), cur: c, fa, fx, fxd: same ? info.date : fxDate(patch.d), fxp: same && info.prov ? 1 : undefined, fxe: same && info.prov ? (info.want || t.fxe || fxDate(patch.d)) : undefined });
       }
+      if (t.ai && (patch.c !== t.c || (patch.sc || '') !== (t.sc || ''))) learnHint(patch.c, patch.sc, patch.n);
       updateTx(mk, id, patch); closeModal(); render();
     };
     b.querySelector('#eDel').onclick = () => { closeModal(); deleteTx(mk, id); };
@@ -2074,7 +2085,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v38';
+const APP_VERSION = 'kk-v39';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
