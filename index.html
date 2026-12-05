@@ -448,6 +448,50 @@ function guessSub(c, t, list = subsOf(c)) {
   if (list.includes('停車/高速') && list.includes('電車/巴士')) return (+t.a || 0) < 1000 ? '停車/高速' : '電車/巴士'; // 交通：沒有備註時小額多半是停車
   return list.find(x => SUB_FALLBACK.includes(x)) || list[0];
 }
+// ---- 拆出品項：一筆收據紀錄裡某個品項分錯時，拆成另一筆（並記住這個品項的分類） ----
+function txItems(t) { // [[品名, 金額（收據幣別，舊紀錄可能是 null）, 稅率]]
+  if (Array.isArray(t.it) && t.it.length) return t.it;
+  return String(t.n || '').replace(/（[\d/]+%）$/, '').split('、').map(x => x.trim()).filter(Boolean).map(x => [x, null, t.tax || 0]);
+}
+function itemsSection(t) {
+  if (!t.ai || t.c === '報帳' || isSpecialPay(t)) return '';
+  const its = txItems(t); if (its.length < 2) return '';
+  const unit = t.cur || '¥';
+  return `<details class="card" style="padding:8px 12px"><summary style="cursor:pointer;font-size:14px">品項明細（${its.length}）· 某一項分錯時可以單獨拆出</summary>
+   <div class="grid" style="gap:8px;margin-top:8px">${its.map(([nm, a, r], i) => `<div data-item="${i}" style="display:grid;grid-template-columns:minmax(0,1fr) 5.5em;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:8px">
+     <span style="font-size:13px;overflow-wrap:anywhere">${esc(nm)}${r ? ` <span class="note">${r}%</span>` : ''}</span>
+     <input class="inp num" data-ia inputmode="decimal" value="${a == null ? '' : esc(a)}" placeholder="${esc(unit)} 含稅" aria-label="${esc(nm)} 金額">
+     <select class="inp" data-ic style="min-height:34px" aria-label="${esc(nm)} 分類">${catOptions(t.c, t.sc)}</select>
+     <button class="btn sm ghost" data-split>拆出</button></div>`).join('')}</div>
+   <p class="note" style="margin:8px 0 0">選好正確的分類再按「拆出」：會從這筆扣掉該品項的含稅金額，另記一筆，並記住這個品項的分類，下次辨識直接套用。${its.some(x => x[1] == null) ? '舊紀錄沒有存品項金額，請自己填含稅金額。' : ''}</p></details>`;
+}
+function splitItem(mk, id, i, amt, c, sc) {
+  const f = findTx(mk, id); if (!f) return; const t = f.t;
+  const its = txItems(t); const it = its[i]; if (!it) return;
+  const total = t.cur ? +t.fa : +t.a;
+  if (!(amt > 0)) { toast('請填這個品項的含稅金額'); return; }
+  if (amt > total + 0.001) { toast('金額比這筆紀錄還多'); return; }
+  if (c === t.c && (sc || '') === (t.sc || '')) { toast('分類和原本一樣，請先選正確的分類'); return; }
+  const round = v => t.cur ? Math.round(v * 100) / 100 : Math.round(v);
+  const nt = { id: uid(), d: t.d, c, a: t.cur ? Math.round(amt * t.fx) : round(amt), n: it[0], p: t.p, ai: 1, it: [[it[0], round(amt), it[2] || 0]] };
+  if (sc) nt.sc = sc;
+  for (const k of ['r', 'shop', 'by', 'pj']) if (t[k]) nt[k] = t[k];
+  if (it[2]) nt.tax = it[2]; else if (t.tax) nt.tax = t.tax;
+  if (t.cur) Object.assign(nt, { cur: t.cur, fa: round(amt), fx: t.fx, fxd: t.fxd }, t.fxp ? { fxp: 1, fxe: t.fxe } : {});
+  // 原本那筆：扣金額、拿掉品項
+  const left = round(total - amt); const rest = its.filter((_, j) => j !== i);
+  const suffix = (String(t.n || '').match(/（[\d/]+%）$/) || [''])[0];
+  const m = f.m; m.tx.push(nt);
+  if (left <= 0) { m.tx.splice(m.tx.indexOf(t), 1); (m.del = m.del || []).push(t.id); }
+  else {
+    if (t.cur) { t.fa = left; t.a = Math.round(left * t.fx); } else t.a = left;
+    if (Array.isArray(t.it) && t.it.length) t.it = rest;
+    t.n = (rest.slice(0, 3).map(x => x[0]).join('、') + (rest.length ? suffix : '')).slice(0, 80);
+  }
+  learnHint(c, sc, it[0]);
+  touchMonth(mk); closeModal(); render();
+  toast(`已拆出「${it[0]}」→ ${catLabel(nt)} ${yen(nt.a)}`, left > 0 ? () => editTxModal(mk, id) : null, left > 0 ? '繼續拆' : undefined);
+}
 // 收據辨識學習：修改 AI 記的分類時，把品項 → 分類記下來，下次辨識時優先套用（設定會同步到其他裝置）
 function learnHint(c, sc, n) {
   if (!c || c === '報帳') return;
@@ -1029,10 +1073,10 @@ async function addFromReceipt(it, res) {
   const cur = (res.currency || 'JPY').toUpperCase(); const store = (res.store || '').trim();
   let rate = null;
   if (cur !== 'JPY') { await ensureRates(d, cur, true); rate = rateFor(cur, d); if (!rate) throw new Error(`查不到 ${mdOf(fxDate(d))} 的 ${cur} 匯率（可手動輸入後重試）`); }
-  let parts = (res.splits || []).filter(s => +s.amount > 0).map(s => ({ c: cats.includes(s.category) ? s.category : fb, sub: s.sub, a: +s.amount, rates: s.rates || [], items: s.items || [] }));
+  let parts = (res.splits || []).filter(s => +s.amount > 0).map(s => ({ c: cats.includes(s.category) ? s.category : fb, sub: s.sub, a: +s.amount, rates: s.rates || [], items: s.items || [], it: Array.isArray(s.it) ? s.it : [] }));
   if (!parts.length) parts = [{ c: cats.includes(res.category) ? res.category : fb, sub: res.sub, a, rates: [], items: res.items || [] }];
   const pj = projOf(it.pj) ? it.pj : '';
-  if (isReimbProj(pj)) parts = [{ c: '報帳', a: parts.reduce((s, x) => s + x.a, 0), rates: [], items: parts.flatMap(x => x.items).slice(0, 5) }]; // 報帳專案：整張收據記成一筆
+  if (isReimbProj(pj)) parts = [{ c: '報帳', a: parts.reduce((s, x) => s + x.a, 0), rates: [], items: parts.flatMap(x => x.items).slice(0, 5), it: parts.flatMap(x => x.it || []) }]; // 報帳專案：整張收據記成一筆
   const multi = parts.length > 1;
   const mk = mkOf(d); const m = ensureMonth(mk); const added = [];
   for (const p of parts) {
@@ -1046,6 +1090,7 @@ async function addFromReceipt(it, res) {
     if (pj) t.pj = pj;
     if (rate) fxStamp(t, cur, fa, rate);
     if (p.rates.length === 1) t.tax = p.rates[0];
+    if (p.it && p.it.length) t.it = p.it.slice(0, 40).map(x => [String(x[0]).slice(0, 40), +x[1] || 0, +x[2] || 0]); // 品項含稅金額（收據幣別）
     m.tx.push(t); added.push(t);
   }
   touchMonth(mk);
@@ -1627,6 +1672,7 @@ function editTxModal(mk, id) {
    <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:8px"><label class="field">店家<input id="eShop" list="shopList" value="${esc(t.shop || '')}" autocomplete="off"></label><label class="field">品項／備註<input id="eN" value="${esc(t.n)}"></label></div>${shopDatalist()}
    ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : t.st ? '銷賬入帳，付款人由銷賬決定' : t.wo ? '差額轉支出' : '代墊：對方全額要還'}）</p>` : `<div class="seg" id="eP">${payers().map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
    ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
+   ${itemsSection(t)}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
     let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     let info = t.cur ? { fx: t.fx, date: t.fxd, prov: !!t.fxp, want: t.fxe } : null;
@@ -1654,6 +1700,11 @@ function editTxModal(mk, id) {
       box.querySelector('#eUseDay').onclick = async () => { box.textContent = '查詢匯率中…'; await ensureRates(nd, c, true); const r = rateFor(c, nd); if (r) { info = r; fxIn.value = r.fx; upd(); box.innerHTML = ''; } else box.innerHTML = `<span class="neg">查不到 ${esc(mdOf(nd))} 的匯率：${esc(fxErr)}</span>`; };
     };
     b.querySelector('#eD').onchange = offer;
+    b.querySelectorAll('[data-split]').forEach(btn => btn.onclick = () => {
+      const row = btn.closest('[data-item]'); const i = +row.dataset.item;
+      const amt = evalExpr(row.querySelector('[data-ia]').value); const cq = parseCatVal(row.querySelector('[data-ic]').value);
+      splitItem(mk, id, i, amt, cq.c, cq.sc);
+    });
     b.querySelector('#eSave').onclick = () => {
       const c = curOf(); const pjEl = b.querySelector('#ePj'); const cq = parseCatVal(b.querySelector('#eC').value); const patch = { d: b.querySelector('#eD').value || t.d, c: cq.c, sc: cq.sc, n: b.querySelector('#eN').value.trim(), shop: b.querySelector('#eShop').value.trim() || undefined, p };
       if (pjEl) { patch.pj = pjEl.value || undefined; if (isReimbProj(pjEl.value)) { patch.c = '報帳'; patch.sc = undefined; } }
@@ -2085,7 +2136,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v40';
+const APP_VERSION = 'kk-v41';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
