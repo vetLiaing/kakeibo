@@ -1050,7 +1050,7 @@ async function addFromReceipt(it, res) {
   }
   touchMonth(mk);
   const msg = multi ? `已拆成 ${added.length} 筆：${added.map(t => `${catLabel(t)} ${yen(t.a)}`).join('、')}` : `已記 ${catLabel(added[0])} ${yen(added[0].a)}${store ? '（' + store + '）' : ''}`;
-  toast(msg + (rate ? `（${cur} 已換算${rate.prov ? '，暫定匯率' : ''}）` : ''), () => {
+  toast(msg + (rate ? `（${cur} 已換算${rate.prov ? '，暫定匯率' : ''}）` : '') + (res.nLines === 0 ? '（沒讀出品項明細，請檢查分類）' : ''), () => {
     if (multi) { S.ledger.scope = 'month'; S.ledger.q = store; S.cur = mk; go('ledger'); } else editTxModal(mk, added[0].id);
   }, '修改');
 }
@@ -2085,7 +2085,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v39';
+const APP_VERSION = 'kk-v40';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
