@@ -503,7 +503,7 @@ function learnHint(c, sc, n) {
   persist('x', 'settings');
 }
 function eachTx(fn) { const touched = []; for (const k of monthKeys()) { let ch = false; for (const t of S.months[k].tx || []) if (fn(t, k)) ch = true; if (ch) { persist('m', k); touched.push(k); } } return touched; }
-const noteOf = t => [t.shop, t.n].filter(Boolean).join(' · ');
+const noteOf = t => (t.warn ? '⚠ ' : '') + [t.shop, t.n].filter(Boolean).join(' · ');
 function migrateShop() { // 收據辨識的舊紀錄：備註「店名：品項」拆成店家與品項
   eachTx(t => { if (!t.ai || t.shop || !t.n || t.c === '報帳' && t.st) return false;
     const i = t.n.indexOf('：');
@@ -1090,12 +1090,13 @@ async function addFromReceipt(it, res) {
     if (pj) t.pj = pj;
     if (rate) fxStamp(t, cur, fa, rate);
     if (p.rates.length === 1) t.tax = p.rates[0];
+    if (res.warn && res.warn.length) t.warn = res.warn.join('；').slice(0, 160); // 稅率對不上收據小計等：列表顯示 ⚠，編輯儲存後清除
     if (p.it && p.it.length) t.it = p.it.slice(0, 40).map(x => [String(x[0]).slice(0, 40), +x[1] || 0, +x[2] || 0]); // 品項含稅金額（收據幣別）
     m.tx.push(t); added.push(t);
   }
   touchMonth(mk);
   const msg = multi ? `已拆成 ${added.length} 筆：${added.map(t => `${catLabel(t)} ${yen(t.a)}`).join('、')}` : `已記 ${catLabel(added[0])} ${yen(added[0].a)}${store ? '（' + store + '）' : ''}`;
-  toast(msg + (rate ? `（${cur} 已換算${rate.prov ? '，暫定匯率' : ''}）` : '') + (res.nLines === 0 ? '（沒讀出品項明細，請檢查分類）' : ''), () => {
+  toast(msg + (rate ? `（${cur} 已換算${rate.prov ? '，暫定匯率' : ''}）` : '') + (res.nLines === 0 ? '（沒讀出品項明細，請檢查分類）' : '') + (res.warn && res.warn.length ? '（⚠ ' + res.warn[0] + '）' : ''), () => {
     if (multi) { S.ledger.scope = 'month'; S.ledger.q = store; S.cur = mk; go('ledger'); } else editTxModal(mk, added[0].id);
   }, '修改');
 }
@@ -1663,7 +1664,7 @@ function viewLedger(v) {
 }
 function editTxModal(mk, id) {
   const f = findTx(mk, id); if (!f) return; const t = f.t;
-  modal(`<h2>編輯紀錄</h2>
+  modal(`<h2>編輯紀錄</h2>${t.warn ? `<p class="note" style="color:var(--red);margin:0">⚠ ${esc(t.warn)}<br>確認後按儲存即清除這個提醒。</p>` : ''}
    <label class="field">日期<input type="date" id="eD" value="${esc(t.d)}"></label>
    <label class="field">分類<select id="eC">${catOptions(t.c, t.sc)}</select></label>
    ${projList().length ? `<label class="field">專案<select id="ePj">${projOpts(t.pj)}</select></label>` : ''}
@@ -1706,7 +1707,7 @@ function editTxModal(mk, id) {
       splitItem(mk, id, i, amt, cq.c, cq.sc);
     });
     b.querySelector('#eSave').onclick = () => {
-      const c = curOf(); const pjEl = b.querySelector('#ePj'); const cq = parseCatVal(b.querySelector('#eC').value); const patch = { d: b.querySelector('#eD').value || t.d, c: cq.c, sc: cq.sc, n: b.querySelector('#eN').value.trim(), shop: b.querySelector('#eShop').value.trim() || undefined, p };
+      const c = curOf(); const pjEl = b.querySelector('#ePj'); const cq = parseCatVal(b.querySelector('#eC').value); const patch = { d: b.querySelector('#eD').value || t.d, c: cq.c, sc: cq.sc, n: b.querySelector('#eN').value.trim(), shop: b.querySelector('#eShop').value.trim() || undefined, p, warn: undefined };
       if (pjEl) { patch.pj = pjEl.value || undefined; if (isReimbProj(pjEl.value)) { patch.c = '報帳'; patch.sc = undefined; } }
       if (c === 'JPY') Object.assign(patch, { a: evalExpr(aIn.value), cur: undefined, fa: undefined, fx: undefined, fxd: undefined, fxp: undefined, fxe: undefined });
       else {
@@ -2136,7 +2137,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v42';
+const APP_VERSION = 'kk-v43';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
