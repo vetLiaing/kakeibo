@@ -509,7 +509,7 @@ function migrateShop() { // 收據辨識的舊紀錄：備註「店名：品項�
     const i = t.n.indexOf('：');
     if (i > 0) { t.shop = t.n.slice(0, i).trim(); t.n = t.n.slice(i + 1).trim(); return true; }
     if (/、/.test(t.n)) return false; // 只有品項
-    const m = t.n.match(/^(.*?)(（[\d/]+%）)$/); t.shop = (m ? m[1] : t.n).trim(); t.n = m ? m[2] : ''; return true; });
+    const m = t.n.match(/^(.*?)(（[\d/]+%）)$/); const shop = (m ? m[1] : t.n).trim(); if (!shop) return false; t.shop = shop; t.n = m ? m[2] : ''; return true; });
 }
 function migrateSubs() { // 舊設定加上預設子分類；沒有子分類的紀錄依備註自動對應
   const st = S.meta.settings; if (!st) return;
@@ -595,9 +595,10 @@ async function syncNow(round = 0) {
     }
     for (const d of res.docs || []) {
       SY.revs[d.p] = d.rev;
+      const before = JSON.stringify(getDoc(d.p) ?? null);
       if (SY.dirty[d.p]) { putDoc(d.p, mergeDoc(d.p, getDoc(d.p), d.deleted ? null : d.data)); again = true; }
       else putDoc(d.p, d.deleted ? null : d.data);
-      changed = true;
+      if (JSON.stringify(getDoc(d.p) ?? null) !== before) changed = true;
     }
     SY.seq = res.seq; SY.last = Date.now(); SY.err = '';
   } catch (e) { SY.err = String(e.message || e); console.warn('sync', e); }
@@ -696,9 +697,11 @@ async function ensureRates(day, cur, force) {
     const keep = new Set([...Object.keys(CUR_NAMES), ...curList(), ...(cur ? [cur] : [])]);
     S.meta.fx = S.meta.fx || {}; const days = S.meta.fx.days = S.meta.fx.days || {};
     const day = days[d] || (days[d] = { r: {}, src, at: Date.now() });
-    for (const k of keep) if (r[k] > 0 && !(day.r[k] > 0)) day.r[k] = r[k]; // never change a rate already used that day
-    if (day.src === '手動') day.src = src; // per-currency manual rates stay marked in day.man
-    fxErr = ''; delete fxFail[d]; touchMeta('fx'); fxReconcile();
+    let added = 0; for (const k of keep) if (r[k] > 0 && !(day.r[k] > 0)) { day.r[k] = r[k]; added++; } // never change a rate already used that day
+    if (day.src === '手動' && added) day.src = src; // per-currency manual rates stay marked in day.man
+    if (added) { touchMeta('fx'); fxReconcile(); }
+    if (cur && !(day.r[cur] > 0)) throw new Error(`${src} 沒有 ${cur} 的匯率`); // 不重試個不停（10 分鐘後再試）
+    fxErr = ''; delete fxFail[d];
   })().catch(e => { fxErr = String(e.message || e); fxFail[d] = Date.now(); console.warn('fx', d, e); }).finally(() => { delete fxBusy[d]; });
   await fxBusy[d]; return ok();
 }
@@ -895,7 +898,7 @@ function render() {
 let softT;
 function softRender() { // remote change: avoid clobbering focused input
   clearTimeout(softT);
-  softT = setTimeout(() => { const a = document.activeElement; if (a && $('#view').contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) { softRender(); return; } render(); }, 250);
+  softT = setTimeout(() => { const a = document.activeElement; if (a && $('#view').contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) { softRender(); return; } const y = scrollY, vw = S.view; render(); if (S.view === vw && y) scrollTo(0, y); }, 250);
 }
 function boot() { recompute(); render(); setupSW(); }
 
@@ -1039,7 +1042,7 @@ const receiptLink = t => t.r ? `<a href="${driveUrl(t.r)}" target="_blank" rel="
 
 async function processReceipts() {
   if (RQ.busy || !SY.url || !SY.token || !navigator.onLine) return;
-  RQ.busy = true;
+  RQ.busy = true; const sig = () => RQ.items.map(x => x.id + x.status).join(); let sig0 = sig();
   try {
     await rqRefresh();
     for (const it of RQ.items.filter(x => x.status === 'pending')) {
@@ -1055,7 +1058,7 @@ async function processReceipts() {
         toast('收據辨識失敗：' + it.err);
       }
     }
-  } finally { RQ.busy = false; await rqRefresh(); softRender(); }
+  } finally { RQ.busy = false; await rqRefresh(); if (sig() !== sig0) softRender(); }
 }
 async function apiLong(body) {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 90000);
@@ -2137,7 +2140,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v44';
+const APP_VERSION = 'kk-v45';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
