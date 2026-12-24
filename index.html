@@ -132,6 +132,7 @@ select.cell{-webkit-appearance:none;appearance:none;padding-right:22px;backgroun
 .seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--ink);border-radius:10px;overflow:hidden}
 .seg button{border:0;background:var(--bg);min-height:44px;border-right:1px solid var(--ink);font-weight:500}
 .seg button:last-child{border-right:0}
+.srcrow{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:6px}.srcrow.one{grid-template-columns:minmax(0,1fr)}.srcrow .two{grid-template-columns:repeat(2,minmax(0,1fr))}.srcrow button{padding:4px 2px;font-size:14px;white-space:nowrap}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .keys button{border:0;background:var(--panel);border-radius:10px;min-height:52px;font:500 22px var(--serif)}
@@ -413,7 +414,7 @@ const settings = () => S.meta.settings || DEFAULT_SETTINGS;
 const allCats = () => [...settings().lifeCats, ...settings().specialCats];
 // ---- 主分類／子分類：預算只編在主分類（t.c），子分類（t.sc）共用主分類的預算 ----
 const subsOf = c => (settings().subCats || {})[c] || [];
-const catLabel = t => t.sc ? `${t.c}·${t.sc}` : t.c === '預算外' ? offName(t) : t.c;
+const catLabel = t => t.sc ? `${t.c}·${t.sc}` : t.c === '預算外' ? offName(t) + (t.ac ? '：' + catLabel(parseCatVal(t.ac)) : '') : t.c;
 // ---- 歸屬：付款人 L／P＝家庭，S／Q＝個人。2027-01 起個人支出不論類別都從個人預算扣；分類「預算外」只剩共同的家庭基金 ----
 const isNew = d => String(d).slice(0, 7) >= ENGINE.PERS_FROM;
 const isPers = t => t.p === 'S' || t.p === 'Q';
@@ -428,6 +429,20 @@ function persCat(t) { // 個人支出的分析類別：舊制「預算外」依�
   for (const [k, re] of SUB_RULES) { const c = settings().lifeCats.find(x => subsOf(x).includes(k)); if (c && re.test(txt)) return { c, sc: k }; }
   return { c: '未分類', sc: undefined };
 }
+// ---- 從哪裡扣（2027-01 起）：生活預算／家庭基金／個人，和類別分開選。家庭基金的紀錄存成 t.c＝「預算外」、類別存在 t.ac ----
+const isFund = t => t.c === '預算外' && isShared(t);
+const splitSrc = t => isNew(t.d) && t.c !== '報帳' && !isSpecialPay(t); // 這筆是否用「從哪裡扣＋類別」編輯
+const SRC = [['life', '生活預算'], ['fund', '家庭基金'], ['pers', '個人']];
+const PAY2 = [['L', 'Liang 付'], ['P', 'Pu 付']];
+const useC = t => isNew(t.d) && t.c === '預算外' && t.ac ? parseCatVal(t.ac).c : t.c; // 分析用主分類
+function srcPatch(fund, c, sc, t) { // 產生要寫入紀錄的分類欄位
+  if (c === '報帳') return { c, sc: undefined, ac: undefined };
+  if (fund) return { c: '預算外', sc: undefined, ac: c === '未分類' || c === '預算外' ? undefined : catVal(c, sc) };
+  if (c === '未分類') { c = settings().lifeCats.includes('其他') ? '其他' : settings().lifeCats[0]; sc = guessSub(c, t || {}); }
+  return { c, sc, ac: undefined };
+}
+const hasUse = (t, c, sc) => { const q = t.c === '預算外' ? (t.ac ? parseCatVal(t.ac) : {}) : t; return q.c === c && (!sc || q.sc === sc); };
+function setUse(t, c, sc) { if (t.c === '預算外') t.ac = catVal(c, sc); else { t.c = c; if (sc) t.sc = sc; else delete t.sc; } }
 function normPers(t) { // 新制的個人支出要有真正的類別，不能是「預算外」
   if (!isNew(t.d) || !isPers(t) || t.c !== '預算外') return t;
   let q = persCat(t); if (q.c === '未分類') { const c = settings().lifeCats.includes('其他') ? '其他' : settings().lifeCats[0]; q = { c, sc: guessSub(c, t) }; }
@@ -496,7 +511,7 @@ function itemsSection(t) {
    <div class="grid" style="gap:8px;margin-top:8px">${its.map(([nm, a, r], i) => `<div data-item="${i}" style="display:grid;grid-template-columns:minmax(0,1fr) 5.5em;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:8px">
      <span style="font-size:13px;overflow-wrap:anywhere">${esc(nm)}${r ? ` <span class="note">${r}%</span>` : ''}</span>
      <input class="inp num" data-ia inputmode="decimal" value="${a == null ? '' : esc(a)}" placeholder="${esc(unit)} 含稅" aria-label="${esc(nm)} 金額">
-     <select class="inp" data-ic style="min-height:34px" aria-label="${esc(nm)} 分類">${catOptions(t.c, t.sc, catOpt(t))}</select>
+     <select class="inp" data-ic style="min-height:34px" aria-label="${esc(nm)} 分類">${isNew(t.d) && isFund(t) ? (q => catOptions(q.c, q.sc, { noOff: 1 }))(persCat(t)) : catOptions(t.c, t.sc, catOpt(t))}</select>
      <button class="btn sm ghost" data-split>拆出</button></div>`).join('')}</div>
    <p class="note" style="margin:8px 0 0">選好正確的分類再按「拆出」：會從這筆扣掉該品項的含稅金額，另記一筆，並記住這個品項的分類，下次辨識直接套用。${its.some(x => x[1] == null) ? '舊紀錄沒有存品項金額，請自己填含稅金額。' : ''}</p></details>`;
 }
@@ -506,10 +521,12 @@ function splitItem(mk, id, i, amt, c, sc) {
   const total = t.cur ? +t.fa : +t.a;
   if (!(amt > 0)) { toast('請填這個品項的含稅金額'); return; }
   if (amt > total + 0.001) { toast('金額比這筆紀錄還多'); return; }
-  if (c === t.c && (sc || '') === (t.sc || '')) { toast('分類和原本一樣，請先選正確的分類'); return; }
+  const fund = isNew(t.d) && isFund(t), u = fund ? persCat(t) : t;
+  if (c === u.c && (sc || '') === (u.sc || '')) { toast('分類和原本一樣，請先選正確的分類'); return; }
   const round = v => t.cur ? Math.round(v * 100) / 100 : Math.round(v);
   const nt = { id: uid(), d: t.d, c, a: t.cur ? Math.round(amt * t.fx) : round(amt), n: it[0], p: t.p, ai: 1, it: [[it[0], round(amt), it[2] || 0]] };
   if (sc) nt.sc = sc;
+  if (fund) { Object.assign(nt, srcPatch(true, c, sc)); if (!nt.sc) delete nt.sc; if (!nt.ac) delete nt.ac; }
   for (const k of ['r', 'shop', 'by', 'pj']) if (t[k]) nt[k] = t[k];
   if (it[2]) nt.tax = it[2]; else if (t.tax) nt.tax = t.tax;
   if (t.cur) Object.assign(nt, { cur: t.cur, fa: round(amt), fx: t.fx, fxd: t.fxd }, t.fxp ? { fxp: 1, fxe: t.fxe } : {});
@@ -1057,7 +1074,7 @@ async function queueReceipt(files) {
     toast('處理照片…');
     const b64s = []; for (const f of files) b64s.push(await shrinkImage(f, files.length > 1 ? 1800 : 1600));
     const thumb = await backupImage(files).catch(() => null);
-    const it = { id: uid(), created: Date.now(), d: todayStr(), b64: b64s[0], b64s, thumb, payer: S.draft.mode === 'adv' ? (ME === 'P' ? 'S' : 'Q') : S.draft.p, by: S.draft.mode === 'adv' ? (ME === 'P' ? 'P' : 'L') : '', pj: S.draft.pj || '', status: 'pending', err: '' };
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64: b64s[0], b64s, thumb, payer: S.draft.mode === 'adv' ? (ME === 'P' ? 'S' : 'Q') : S.draft.p, by: S.draft.mode === 'adv' ? (ME === 'P' ? 'P' : 'L') : '', pj: S.draft.pj || '', fund: S.draft.fund && S.draft.mode === 'n' && isShared(S.draft) ? 1 : 0, status: 'pending', err: '' };
     await rqPut(it); await rqRefresh();
     if (!SY.url || !SY.token) toast('收據已暫存。到「設定 → 同步」設定後才能辨識');
     else if (!navigator.onLine) toast('收據已暫存，連上網路後自動辨識');
@@ -1069,7 +1086,7 @@ async function queuePdf(file) {
   try {
     if (file.size > 15e6) { toast('PDF 太大（超過 15 MB）'); return; }
     toast('讀取 PDF…'); const b64 = await fileB64(file);
-    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, b64s: [b64], thumb: '', mime: 'application/pdf', name: file.name || '', payer: S.draft.mode === 'adv' ? (ME === 'P' ? 'S' : 'Q') : S.draft.p, by: S.draft.mode === 'adv' ? (ME === 'P' ? 'P' : 'L') : '', pj: S.draft.pj || '', status: 'pending', err: '' };
+    const it = { id: uid(), created: Date.now(), d: todayStr(), b64, b64s: [b64], thumb: '', mime: 'application/pdf', name: file.name || '', payer: S.draft.mode === 'adv' ? (ME === 'P' ? 'S' : 'Q') : S.draft.p, by: S.draft.mode === 'adv' ? (ME === 'P' ? 'P' : 'L') : '', pj: S.draft.pj || '', fund: S.draft.fund && S.draft.mode === 'n' && isShared(S.draft) ? 1 : 0, status: 'pending', err: '' };
     await rqPut(it); await rqRefresh();
     if (!SY.url || !SY.token) toast('PDF 已暫存。到「設定 → 同步」設定後才能辨識');
     else if (!navigator.onLine) toast('PDF 已暫存，連上網路後自動辨識');
@@ -1128,7 +1145,9 @@ async function addFromReceipt(it, res) {
     const t = { id: uid(), d, c: p.c, a: rate ? Math.round(fa * rate.fx) : fa, n: n.slice(0, 80), p: it.payer || 'L', r: res.fileId || '', ai: 1 };
     if (store) t.shop = store.slice(0, 40);
     if (subsOf(t.c).length) t.sc = subsOf(t.c).includes(p.sub) ? p.sub : guessSub(t.c, { n: store, items: p.items, a: t.a });
-    if (isNew(d) && t.c !== '報帳' && isClothes(t) && (isPers(t) || t.p === defPayer())) { // 衣物鞋包：預設算個人，類別記衣物
+    if (it.fund && t.c !== '報帳' && isShared(t)) { const q = t.c === '預算外' ? clothesCat() : t; t.ac = catVal(q.c, q.sc); t.c = '預算外'; delete t.sc; } // 拍照前選了「家庭基金」：整張都從基金扣
+    else if (isNew(d) && t.c === '預算外' && isShared(t) && t.p !== defPayer()) { const q = clothesCat(); t.ac = catVal(q.c, q.sc); }
+    else if (isNew(d) && t.c !== '報帳' && isClothes(t) && (isPers(t) || t.p === defPayer())) { // 衣物鞋包：預設算個人，類別記衣物
       const q = t.sc === '衣物' ? t : clothesCat(); t.c = q.c; if (q.sc) t.sc = q.sc; else delete t.sc; if (!isPers(t)) t.p = MYSELF(); }
     if (it.by) t.by = it.by;
     if (pj) t.pj = pj;
@@ -1380,7 +1399,7 @@ function viewProj(v) {
 }
 function viewProjDetail(v, p) {
   const st = projStats(p.id); const r = p.type === 'r'; const joint = r && !!p.joint;
-  const byCat = {}; for (const t of st.tx) if (t.c !== '報帳') byCat[t.c] = (byCat[t.c] || 0) + t.a;
+  const byCat = {}; for (const t of st.tx) if (t.c !== '報帳') byCat[useC(t)] = (byCat[useC(t)] || 0) + t.a;
   const un = r ? unassignedReimb() : [];
   const ev = (S.meta.reimb?.events || []).find(e => e.id === p.id); const ei = ev ? S.meta.reimb.events.indexOf(ev) : -1;
   const sMap = Object.fromEntries(st.tx.filter(t => t.st).map(t => [t.id, t]));
@@ -1452,7 +1471,7 @@ function evalExpr(s) {
   return Math.round(m.reduce((a, x) => a + (parseFloat(x) || 0), 0) * 100) / 100;
 }
 function noteSuggest(cat, sc) { // 常用店家；沒有店家的舊紀錄用備註
-  const cnt = {}; for (const k of monthKeys().slice(-4)) for (const t of S.months[k].tx) { if (t.c !== cat || (sc && t.sc !== sc)) continue; const key = t.shop ? 's\u0001' + t.shop : t.n ? 'n\u0001' + t.n : ''; if (key) cnt[key] = (cnt[key] || 0) + 1; }
+  const cnt = {}; for (const k of monthKeys().slice(-4)) for (const t of S.months[k].tx) { if (!hasUse(t, cat, sc) && t.c !== cat) continue; if (sc && !hasUse(t, cat, sc)) continue; const key = t.shop ? 's\u0001' + t.shop : t.n ? 'n\u0001' + t.n : ''; if (key) cnt[key] = (cnt[key] || 0) + 1; }
   return Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k]) => { const [f, v] = k.split('\u0001'); return { f, v }; });
 }
 function shopDatalist() { const s = new Set(); for (const k of monthKeys()) for (const t of S.months[k].tx || []) if (t.shop) s.add(t.shop); return `<datalist id="shopList">${[...s].sort().map(x => `<option value="${esc(x)}">`).join('')}</datalist>`; }
@@ -1463,8 +1482,11 @@ function viewAdd(v) {
   if (D.pj && (!projOf(D.pj) || projOf(D.pj).closed)) { D.pj = ''; ls.set('kk.pj', ''); }
   if (!['n', 'adv', 'rep'].includes(D.mode)) D.mode = 'n';
   if (isNew(D.d) && D.c === '預算外' && (D.mode === 'adv' || D.p === MYSELF())) Object.assign(D, clothesCat()); // 新制：個人支出沒有「預算外」類別
+  if (isNew(D.d)) { if (D.c === '預算外') { D.fund = 1; D.c = settings().lifeCats.includes('其他') ? '其他' : settings().lifeCats[0]; D.sc = undefined; } if (D.p === MYSELF()) D.fund = 0; }
+  else if (D.fund) { if (D.c !== '報帳') { D.c = '預算外'; D.sc = undefined; } D.fund = 0; } // 2026 年的日期沿用舊分類「預算外」
   const dSubs = subsOf(D.c); if (dSubs.length && !dSubs.includes(D.sc)) { const last = ls.get('kk.sub.' + D.c, ''); D.sc = dSubs.includes(last) ? last : dSubs[0]; } if (!dSubs.length) D.sc = undefined;
   const nw = isNew(D.d), persOn = D.mode === 'adv' || (D.mode === 'n' && D.p === MYSELF());
+  const fundOn = nw && D.mode === 'n' && !!D.fund && D.c !== '報帳';
   const OTHER = ME === 'P' ? 'Liang' : 'Pu', MEN = ME === 'P' ? 'Pu' : 'Liang';
   if (!D.rdir) D.rdir = ME === 'P' ? 'P' : 'P'; // 還款預設 Pu 還 Liang
   const saveLabel = a => '記一筆 ' + (a ? (D.cur === 'JPY' ? yen(a) : fmtCur(D.cur, a)) : '');
@@ -1475,14 +1497,14 @@ function viewAdd(v) {
     return out.sort((a, b) => (created(b) - created(a)) || (b.o - a.o)).slice(0, 8); })();
   const yest = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
   v.innerHTML = `<div class="slip">
-   <div class="status"><span>今日 <b>${yen(todaySum)}</b></span>${nw && D.mode === 'n' && persOn ? (b => `<span>個人預算剩餘 <b class="${cls(b)}">${b == null ? '—' : yen(b)}</b></span>`)(r ? (ME === 'P' ? r.qpsBal : r.psBal) : null) : `<span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span>`}<span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
+   <div class="status"><span>今日 <b>${yen(todaySum)}</b></span>${nw && D.mode === 'n' && persOn ? (b => `<span>個人預算剩餘 <b class="${cls(b)}">${b == null ? '—' : yen(b)}</b></span>`)(r ? (ME === 'P' ? r.qpsBal : r.psBal) : null) : fundOn ? `<span>家庭基金剩餘 <b class="${cls(r?.hhBal)}">${r ? yen(r.hhBal) : '—'}</b></span>` : `<span>飲食剩餘 <b class="${cls(food?.remain)}">${food ? yen(food.remain) : '—'}</b></span>`}<span>每日預算 <b>${r ? yen(r.foodDaily) : '—'}</b></span></div>
    <div class="amount"><label class="cam" title="拍收據自動記帳" aria-label="拍收據自動記帳">${ico('M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 100-8 4 4 0 000 8z')}<span>拍收據</span><input type="file" accept="image/*" capture="environment" id="camIn" hidden></label><span class="expr" id="expr">${/[+\-]/.test(D.expr.slice(1)) ? esc(D.expr) : ''}</span><select class="cur ${D.cur !== 'JPY' ? 'fx' : ''}" id="dCur" aria-label="幣別">${curOpts(D.cur)}</select><span class="val" id="amtVal">${esc(amt.toLocaleString('ja-JP'))}</span></div>
    ${D.cur !== 'JPY' ? `<div class="fxline" id="fxLine">${fxLineHTML(D.cur, amt, D.d)}</div>` : ''}
    <div class="mrow"><div class="chips" role="group" aria-label="記帳類型">${[['n', '一般'], ['adv', `幫 ${OTHER} 代墊`], ['rep', '還款']].map(([k, t]) => `<button class="chip" data-mode="${k}" aria-pressed="${D.mode === k}">${t}</button>`).join('')}</div>
    <select class="projsel ${D.pj ? 'on' : ''}" id="dProj" ${D.mode === 'rep' ? 'hidden' : ''} aria-label="專案">${projOpts(D.pj, { add: true })}</select></div>
    ${D.mode === 'rep' ? `<div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))" role="group" aria-label="誰還誰">${[['P', 'Pu 還 Liang'], ['L', 'Liang 還 Pu']].map(([k, t]) => `<button data-rdir="${k}" aria-pressed="${D.rdir === k}">${t}</button>`).join('')}</div>` : ''}
-   <div class="cats" role="group" aria-label="分類" ${D.mode === 'rep' ? 'hidden' : ''}>${allCats().filter(c => !(c === '預算外' && nw && persOn)).map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c === '預算外' && nw ? '家庭基金' : c)}</button>`).join('')}</div>
-   <div class="seg" role="group" aria-label="歸屬與付款人" ${D.mode !== 'n' ? 'hidden' : ''} >${(D.c === '報帳' ? payers() : owners()).map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${isJointProj(D.pj) && k === MYSELF() ? '自付（不平分）' : t}</button>`).join('')}</div>
+   <div class="cats" role="group" aria-label="分類" ${D.mode === 'rep' ? 'hidden' : ''}>${allCats().filter(c => !(c === '預算外' && nw)).map(c => `<button data-cat="${esc(c)}" aria-pressed="${D.c === c}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</button>`).join('')}</div>
+   ${nw && D.mode === 'n' && D.c !== '報帳' ? `<div class="srcrow ${persOn ? 'one' : ''}"><div class="seg" role="group" aria-label="從哪裡扣">${SRC.map(([k, t]) => `<button data-src="${k}" aria-pressed="${k === (persOn ? 'pers' : fundOn ? 'fund' : 'life')}">${t}</button>`).join('')}</div>${persOn ? '' : `<div class="seg two" role="group" aria-label="付款人">${PAY2.map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${t}</button>`).join('')}</div>`}</div>` : `<div class="seg" role="group" aria-label="歸屬與付款人" ${D.mode !== 'n' ? 'hidden' : ''} >${(D.c === '報帳' ? payers() : owners()).map(([k, t]) => `<button data-pay="${k}" aria-pressed="${D.p === k}">${isJointProj(D.pj) && k === MYSELF() ? '自付（不平分）' : t}</button>`).join('')}</div>`}
    <div class="chips drow">
      <button class="chip" data-day="${todayStr()}" aria-pressed="${D.d === todayStr()}">今天</button>
      <button class="chip" data-day="${yest}" aria-pressed="${D.d === yest}">昨天</button>
@@ -1492,7 +1514,7 @@ function viewAdd(v) {
    <div class="srow">${dSubs.length && D.mode !== 'rep' ? `<div class="chips subs" role="group" aria-label="子分類">${dSubs.map(x => `<button class="chip" data-sub="${esc(x)}" aria-pressed="${D.sc === x}">${esc(x)}</button>`).join('')}</div>` : ''}<div class="chips sugg" id="sugg">${noteSuggest(D.c, D.sc).map(x => `<button class="chip" data-${x.f === 's' ? 'shop' : 'note'}="${esc(x.v)}">${esc(x.v)}</button>`).join('')}</div></div>
    <div class="keys" id="keys">${['7', '8', '9', '⌫', '4', '5', '6', '+', '1', '2', '3', '−', 'C', '0', '00', '.'].map(k => `<button class="${/[0-9.]/.test(k) ? '' : 'op'}" data-k="${k}" aria-label="${k === '⌫' ? '刪除' : k === 'C' ? '清除' : k}">${k}</button>`).join('')}</div>
    <button class="btn pri save" id="saveTx">${esc(saveLabel(amt))}</button>
-   <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的個人支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? (D.p === MYSELF() ? '共同報帳裡的自付項目：只算自己的個人報帳，不和對方平分，銷賬的錢也歸自己' : '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分') : persOn && D.c !== '報帳' ? (nw ? '個人：從你的個人預算扣，不分攤，也不占家庭的類別預算' : `個人：不分攤，計入 ${MEN} 個人支出`) : persOn ? `自付：只算 ${MEN} 的個人報帳，不分攤` : D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
+   <div class="note">${D.mode === 'adv' ? `${MEN} 幫 ${OTHER} 付：${OTHER} 全額要還，算 ${OTHER} 的個人支出（不分攤、不進共同帳）` : D.mode === 'rep' ? `還款會從「Pu 應付累計」扣掉（目前 ${yen(RES[mkOf(todayStr())]?.puCum ?? RES[monthKeys().slice(-1)[0]]?.puCum)}）` : isJointProj(D.pj) ? (D.p === MYSELF() ? '共同報帳裡的自付項目：只算自己的個人報帳，不和對方平分，銷賬的錢也歸自己' : '共同報帳：這筆由 Liang 與 Pu 平分，銷賬也平分') : persOn && D.c !== '報帳' ? (nw ? '個人：從你的個人預算扣，不分攤，也不占家庭的類別預算' : `個人：不分攤，計入 ${MEN} 個人支出`) : persOn ? `自付：只算 ${MEN} 的個人報帳，不分攤` : (fundOn ? '從家庭基金扣，不占生活預算 · ' : '') + (D.p === 'P' ? `Pu 付：Liang 分攤 ${r ? Math.round(r.sL * 100) : 50}%` : `Liang 付：Pu 分攤 ${r ? Math.round(r.sP * 100) : 50}%`)}${D.c === '報帳' ? (D.pj ? ' · 收到款項時到「專案與報帳」銷賬' : ' · 報帳收到款項請輸入負數') : ''}</div>
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start">收據太長拍不完？分段拍成一張<input type="file" accept="image/*" capture="environment" id="camLong" hidden></label>
    <label class="note" style="cursor:pointer;text-decoration:underline;justify-self:start;margin-top:-4px">從 PDF 或圖片檔辨識（可多選，每個檔案一張收據）<input type="file" accept="application/pdf,image/*" multiple id="pdfIn" hidden></label>
    ${receiptPanel()}
@@ -1503,7 +1525,7 @@ function viewAdd(v) {
   const famPayer = () => { const p = ls.get('kk.payer', defPayer()); return p === 'L' || p === 'P' ? p : defPayer(); };
   const ownerRule = () => { // 新制：選「衣物」時自動改成個人；換成別的類別就還原。手動點過歸屬就不再自動改
     if (D.mode !== 'n' || !isNew(D.d)) return; const cl = D.sc === '衣物' && subsOf(D.c).includes('衣物');
-    if (cl && D.p === defPayer()) { D.p = MYSELF(); D.autoP = 1; } else if (!cl && D.autoP) { D.p = famPayer(); D.autoP = 0; } };
+    if (cl && !D.fund && D.p === defPayer()) { D.p = MYSELF(); D.autoP = 1; } else if (!cl && D.autoP) { D.p = famPayer(); D.autoP = 0; } };
   v.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { D.mode = b.dataset.mode; if (D.mode === 'adv' && isReimbProj(D.pj)) { D.pj = ''; ls.set('kk.pj', ''); } render(); });
   v.querySelectorAll('[data-rdir]').forEach(b => b.onclick = () => { D.rdir = b.dataset.rdir; render(); });
   v.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { D.sc = b.dataset.sub; if (D.sc !== '衣物' || !isNew(D.d)) ls.set('kk.sub.' + D.c, D.sc); ownerRule(); render(); });
@@ -1511,6 +1533,7 @@ function viewAdd(v) {
   $('#dProj').onchange = e => { const val = e.target.value;
     if (val === '__new') { e.target.value = D.pj; newProjModal(id => { D.pj = id; ls.set('kk.pj', id); if (isReimbProj(id)) D.c = '報帳'; render(); }); return; }
     D.pj = val; ls.set('kk.pj', val); if (isReimbProj(val)) D.c = '報帳'; render(); };
+  v.querySelectorAll('[data-src]').forEach(b => b.onclick = () => { const k = b.dataset.src; D.autoP = 0; D.fund = k === 'fund' ? 1 : 0; if (k === 'pers') D.p = MYSELF(); else if (D.p === MYSELF()) D.p = famPayer(); render(); });
   v.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { D.p = b.dataset.pay; D.autoP = 0; if (D.p === 'L' || D.p === 'P') ls.set('kk.payer', D.p); render(); });
   v.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { D.d = b.dataset.day; render(); });
   $('#dDate').onchange = e => { if (e.target.value) { D.d = e.target.value; render(); } };
@@ -1538,9 +1561,10 @@ function viewAdd(v) {
     if (D.mode === 'adv') { t.p = ME === 'P' ? 'S' : 'Q'; t.by = ME === 'P' ? 'P' : 'L'; }        // 幫對方付：算對方的自付支出，對方全額要還
     if (D.mode === 'rep') { t.c = '還款'; t.p = D.rdir; t.n = t.n || (D.rdir === 'P' ? 'Pu 還 Liang' : 'Liang 還 Pu'); }
     if (D.pj && D.mode !== 'rep') t.pj = D.pj;
+    if (D.fund && isNew(t.d) && D.mode === 'n' && isShared(t) && t.c !== '報帳') { Object.assign(t, srcPatch(true, t.c, t.sc)); delete t.sc; }
     if (rate) fxStamp(t, D.cur, fa, rate);
     normPers(t); m.tx.push(t); S.cur = mk2; touchMonth(mk2);
-    D.expr = ''; D.n = ''; D.shop = ''; const wasMode = D.mode; if (isNew(D.d)) { if (D.p === MYSELF()) D.p = famPayer(); D.autoP = 0; if (D.sc === '衣物') D.sc = undefined; } D.mode = 'n'; // 新制：記完回到預設的家庭
+    D.expr = ''; D.n = ''; D.shop = ''; const wasMode = D.mode; if (isNew(D.d)) { if (D.p === MYSELF()) D.p = famPayer(); D.autoP = 0; D.fund = 0; if (D.sc === '衣物') D.sc = undefined; } D.mode = 'n'; // 新制：記完回到預設的家庭
     // 代墊／還款記完回到一般
     toast(`已記 ${wasMode === 'n' ? (isPers(t) && t.c !== '報帳' ? '個人 ' : '') + catLabel(t) : txPayer(t) + (t.c !== '還款' ? ' ' + catLabel(t) : '')} ${rate ? `${fmtCur(D.cur, fa)} → ${yen(a)}${rate.prov ? '（暫定匯率）' : ''}` : yen(a)}`, () => { const i = m.tx.findIndex(x => x.id === t.id); if (i >= 0) { m.tx.splice(i, 1); (m.del = m.del || []).push(t.id); touchMonth(mk2); render(); } });
     render();
@@ -1701,7 +1725,7 @@ const fundRow = (n, p, c, b) => `<tr><td>${esc(n)}</td><td class="r num">${yen(p
 function ledgerRows() {
   const L = S.ledger; const keys = L.scope === 'year' ? yearKeys(S.cur.slice(0, 4)) : [S.cur];
   let rows = []; for (const k of keys) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k });
-  if (L.cat) { const q = parseCatVal(L.cat); rows = rows.filter(t => t.c === q.c && (!q.sc || t.sc === q.sc)); }
+  if (L.cat) { const q = parseCatVal(L.cat); rows = rows.filter(t => t.c === q.c && (!q.sc || t.sc === q.sc) || (isNew(t.d) && hasUse(t, q.c, q.sc))); }
   if (L.payer) rows = rows.filter(t => t.p === L.payer);
   if (L.proj) rows = rows.filter(t => L.proj === '-' ? !t.pj : t.pj === L.proj);
   if (L.q) { const q = L.q.toLowerCase(); rows = rows.filter(t => noteOf(t).toLowerCase().includes(q) || String(t.a).includes(q) || (t.cur && (t.cur.toLowerCase().includes(q) || String(t.fa).includes(q)))); }
@@ -1734,7 +1758,8 @@ function deleteTx(mk, id) {
 // ================= CSV 匯出 =================
 const csvCell = v => { const x = v == null ? '' : String(v); return /[",\n\r]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
 const csvPayer = t => t.c === '還款' ? `${NM[t.p]} 還 ${t.p === 'P' ? 'Liang' : 'Pu'}` : t.by ? `${NM[t.by]} 幫 ${NM[t.p]} 付` : ({ L: 'Liang', P: 'Pu', S: 'Liang 個人', Q: 'Pu 個人' }[t.p] || t.p);
-const csvOwner = t => t.kind === '個人固定支出' ? 'Liang 個人' : t.c === '還款' ? '' : { S: 'Liang 個人', Q: 'Pu 個人' }[t.p] || (t.c === '報帳' ? '共同' : '家庭');
+const csvOwner = t => t.kind === '個人固定支出' ? 'Liang 個人' : t.c === '還款' ? '' : { S: 'Liang 個人', Q: 'Pu 個人' }[t.p] || (t.c === '報帳' ? '共同' : isNew(t.d || '') && isFund(t) ? '家庭基金' : '家庭');
+const csvCat = t => isNew(t.d || '') && isFund(t) && t.ac ? parseCatVal(t.ac) : { c: t.c === '預算外' ? offName(t) : t.c, sc: t.sc };
 // 每月固定支出（水電瓦斯、房租、訂閱…）沒有日期，記在該月 1 日，類型欄標示
 function fixedRows(keys, payer) {
   const out = [];
@@ -1747,7 +1772,7 @@ function fixedRows(keys, payer) {
 const csvText = rows => '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';     // BOM：讓 Excel / Numbers 正確讀中文
 function txCsv(rows) {
   const head = ['月份', '日期', '類型', '歸屬', '分類', '子分類', '金額(JPY)', '店家', '品項／備註', '付款人', '幣別', '原幣金額', '匯率', '專案', '收據'];
-  const body = rows.map(t => [t.mk || t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', csvOwner(t), t.c === '預算外' ? offName(t) : t.c, t.sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
+  const body = rows.map(t => [t.mk || t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', csvOwner(t), csvCat(t).c, csvCat(t).sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
   return csvText([head, ...body]);
 }
 async function saveCsv(name, text, type = 'text/csv') { // 成功回傳 true；使用者取消分享回傳 false
@@ -1807,7 +1832,8 @@ function exportModal(scope, yr) { // 月總覽、年度分析的「匯出 CSV」
 const expBtn = '<div class="toolbar"><button class="btn ghost sm" id="expPer">匯出 CSV</button></div>';
 function viewLedger(v) {
   const L = S.ledger; const rows = ledgerRows(); const total = rows.reduce((s, t) => s + t.a, 0);
-  const catOpts = t => catOptions(t.c, t.sc, catOpt(t));
+  const catOpts = t => splitSrc(t) ? (q => catOptions(q.c, q.sc, { noOff: 1 }))(persCat(t)) : catOptions(t.c, t.sc, catOpt(t));
+  const srcOpts = t => [['L', '生活預算·Liang'], ['P', '生活預算·Pu'], ['FL', '家庭基金·Liang'], ['FP', '家庭基金·Pu'], [MYSELF(), '個人']].map(([k, l]) => `<option value="${k}" ${k === (isFund(t) ? 'F' : '') + t.p ? 'selected' : ''}>${l}</option>`).join('');
   const payOpts = p => payers().map(([k]) => `<option value="${k}" ${k === p ? 'selected' : ''}>${esc(payerName(k))}</option>`).join('');
   const th = (k, t, r) => `<th class="${r ? 'r' : ''}"><button class="icon" style="width:auto;padding:0 4px;color:inherit" data-sort="${k}">${t}${L.sort === k ? (L.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
   v.innerHTML = `<h1>${L.scope === 'year' ? S.cur.slice(0, 4) + '年全年' : mLabel(S.cur)}明細</h1>
@@ -1823,7 +1849,7 @@ function viewLedger(v) {
    ${isPhone() ? `<ul class="recent">${rows.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(t.c)}"></span><span>${esc(noteOf(t) || catLabel(t))}<br><span class="mute" style="font-size:12px">${esc(t.d)}（${WD[ENGINE.pdate(t.d).getDay()]}）· ${esc(catLabel(t))}${t.pj && projOf(t.pj) ? ' · ' + esc(projName(t.pj)) : ''}${t.r ? ' · 有收據' : ''}</span></span><span class="pill ${esc(t.by || t.p)}">${esc(txPayer(t))}</span><span class="num amt ${t.a < 0 ? 'in' : ''}">${yen(t.a)}${fxSub(t)}</span></li>`).join('') || '<li class="mute">沒有符合的紀錄</li>'}</ul>`
     : `<div class="scroll"><table id="ltab"><thead><tr>${th('d', '日期')}${th('c', '分類')}${th('a', '金額', 1)}${th('shop', '店家')}${th('n', '品項／備註')}<th>專案</th>${th('p', '歸屬／付款人')}<th class="r">Pu 應補</th><th></th></tr></thead><tbody>
     ${rows.map(t => { const r = RES[t.mk]; const sh = t.c === '還款' ? 0 : t.p === 'L' ? t.a * r.sP : t.p === 'P' ? -t.a * r.sL : 0;
-      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:130px"><select class="cell" data-f="c">${catOpts(t)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td style="width:140px"><input class="cell" data-f="shop" list="shopList" value="${esc(t.shop || '')}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:130px"><select class="cell" data-f="pj">${projOpts(t.pj, { none: '—' })}</select></td><td style="width:110px">${isSpecialPay(t) ? `<button class="cell" data-fxtx style="text-align:left" title="點一下修改">${esc(txPayer(t))}</button>` : `<select class="cell" data-f="p">${payOpts(t.p)}</select>`}</td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:104px;white-space:nowrap">${itemsSection(t) || t.c === '預算外' ? `<button class="icon" data-fxtx aria-label="編輯" title="編輯：分析類別、拆出分錯的品項" style="display:inline-grid;place-items:center">${ico('M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01').replace('<svg', '<svg width="16" height="16"')}</button>` : ''}${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
+      return `<tr data-k="${esc(t.mk)}|${esc(t.id)}"><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(t.d)}"></td><td style="width:130px"><select class="cell" data-f="c">${catOpts(t)}</select></td><td style="width:130px">${t.cur ? `<button class="cell num" data-fxtx title="外幣紀錄：點一下修改金額或匯率">${yen(t.a)}${fxSub(t)}</button>` : `<input class="cell r" data-f="a" inputmode="decimal" value="${esc(t.a)}">`}</td><td style="width:140px"><input class="cell" data-f="shop" list="shopList" value="${esc(t.shop || '')}"></td><td><input class="cell" data-f="n" value="${esc(t.n)}"></td><td style="width:130px"><select class="cell" data-f="pj">${projOpts(t.pj, { none: '—' })}</select></td><td style="width:${splitSrc(t) ? 150 : 110}px">${isSpecialPay(t) ? `<button class="cell" data-fxtx style="text-align:left" title="點一下修改">${esc(txPayer(t))}</button>` : `<select class="cell" data-f="p">${splitSrc(t) ? srcOpts(t) : payOpts(t.p)}</select>`}</td><td class="r num mute" style="width:100px">${sh ? yen(sh) : ''}</td><td style="width:104px;white-space:nowrap">${itemsSection(t) || t.c === '預算外' ? `<button class="icon" data-fxtx aria-label="編輯" title="編輯：分析類別、拆出分錯的品項" style="display:inline-grid;place-items:center">${ico('M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01').replace('<svg', '<svg width="16" height="16"')}</button>` : ''}${receiptLink(t)}<button class="icon" data-del aria-label="刪除">✕</button></td></tr>`; }).join('')}
     </tbody></table></div>${rows.length ? '' : '<p class="mute">沒有符合的紀錄</p>'}`}`;
   v.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { L.scope = b.dataset.scope; render(); });
   $('#fCat').onchange = e => { L.cat = e.target.value; render(); };
@@ -1838,6 +1864,10 @@ function viewLedger(v) {
       let val = el.value; const f = el.dataset.f;
       if (f === 'a') { val = evalExpr(val); if (!val && val !== 0) return; el.value = val; }
       if (f === 'd' && !val) return;
+      const cur = findTx(mk, id)?.t;
+      if (cur && splitSrc(cur) && (f === 'c' || f === 'p')) { // 2027 起：類別與「從哪裡扣」分開改
+        const q = f === 'c' ? parseCatVal(val) : persCat(cur); const fund = f === 'c' ? isFund(cur) : val[0] === 'F';
+        updateTx(mk, id, { ...srcPatch(fund, q.c, q.sc, cur), ...(f === 'p' ? { p: val.slice(-1) } : {}) }); render(); return; }
       if (f === 'c') { const q = parseCatVal(val); updateTx(mk, id, { c: q.c, sc: q.sc }); render(); return; }
       if (f === 'p') { updateTx(mk, id, { p: val }); render(); return; } // 歸屬會影響可選的分類
       if (f === 'pj') { const patch = { pj: val || undefined }; if (isReimbProj(val)) patch.c = '報帳'; updateTx(mk, id, patch); render(); return; }
@@ -1852,24 +1882,27 @@ function viewLedger(v) {
     const inp = document.querySelector(`#ltab tr[data-k$="${m.tx[m.tx.length - 1].id}"] [data-f="a"]`); inp?.focus(); inp?.select();
   };
   $('#expCsv').onclick = () => exportLedgerCsv(rows);
-  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t歸屬\t分類\t子分類\t金額\t店家\t品項／備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, csvOwner(t), t.c === '預算外' ? offName(t) : t.c, t.sc || '', t.a, t.shop || '', t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
+  const cp = $('#copyTsv'); if (cp) cp.onclick = () => { const tsv = ['日期\t歸屬\t分類\t子分類\t金額\t店家\t品項／備註\t付款人\t原幣\t專案', ...rows.map(t => [t.d, csvOwner(t), csvCat(t).c, csvCat(t).sc || '', t.a, t.shop || '', t.n, payerName(t.p), t.cur ? `${t.cur} ${t.fa} @${t.fx}` : '', projName(t.pj)].join('\t'))].join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製，可貼到 Numbers'), () => toast('無法複製')); };
   v.querySelectorAll('[data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
 }
 function editTxModal(mk, id) {
-  const f = findTx(mk, id); if (!f) return; const t = f.t;
+  const f = findTx(mk, id); if (!f) return; const t = f.t; const ss = splitSrc(t), u = persCat(t);
   modal(`<h2>編輯紀錄</h2>${t.warn ? `<p class="note" style="color:var(--red);margin:0">⚠ ${esc(t.warn)}<br>確認後按儲存即清除這個提醒。</p>` : ''}
    <label class="field">日期<input type="date" id="eD" value="${esc(t.d)}"></label>
-   <label class="field">分類<select id="eC">${catOptions(t.c, t.sc, { off: isNew(t.d) ? '家庭基金' : '家庭基金／預算外' })}</select></label>
-   ${t.c === '預算外' && !(isPers(t) && isNew(t.d)) ? `<label class="field">分析類別（只影響分析，不影響餘額）<select id="eAc">${(q => `<option value="">自動判斷${t.ac ? '' : `：${esc(catLabel(q))}`}</option>` + settings().lifeCats.flatMap(c => subsOf(c).length ? subsOf(c).map(x => [catVal(c, x), c + '·' + x]) : [[c, c]]).map(([k, l]) => `<option value="${esc(k)}" ${t.ac === k ? 'selected' : ''}>${esc(l)}</option>`).join(''))(persCat(t))}</select></label>` : ''}
+   <label class="field">分類<select id="eC">${ss ? catOptions(u.c, u.sc, { noOff: 1 }) : catOptions(t.c, t.sc, { off: isNew(t.d) ? '家庭基金' : '家庭基金／預算外' })}</select></label>
+   ${t.c === '預算外' && !ss && !(isPers(t) && isNew(t.d)) ? `<label class="field">分析類別（只影響分析，不影響餘額）<select id="eAc">${(q => `<option value="">自動判斷${t.ac ? '' : `：${esc(catLabel(q))}`}</option>` + settings().lifeCats.flatMap(c => subsOf(c).length ? subsOf(c).map(x => [catVal(c, x), c + '·' + x]) : [[c, c]]).map(([k, l]) => `<option value="${esc(k)}" ${t.ac === k ? 'selected' : ''}>${esc(l)}</option>`).join(''))(persCat(t))}</select></label>` : ''}
    ${projList().length ? `<label class="field">專案<select id="ePj">${projOpts(t.pj)}</select></label>` : ''}
    <div class="grid" style="grid-template-columns:7.5em minmax(0,1fr);gap:8px"><label class="field">幣別<select id="eCur">${curOpts(t.cur || 'JPY')}</select></label><label class="field">金額（可輸入 495+39）<input id="eA" inputmode="decimal" value="${esc(t.cur ? t.fa : t.a)}"></label></div>
    <div id="eFxBox" class="grid" style="gap:4px" ${t.cur ? '' : 'hidden'}><label class="field"><span id="eFxL"></span><input id="eFx" inputmode="decimal" value="${esc(t.fx || '')}"></label><div class="note" id="eYen"></div><div class="note" id="eFxOffer"></div></div>
    <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:8px"><label class="field">店家<input id="eShop" list="shopList" value="${esc(t.shop || '')}" autocomplete="off"></label><label class="field">品項／備註<input id="eN" value="${esc(t.n)}"></label></div>${shopDatalist()}
-   ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : t.st ? '銷賬入帳，付款人由銷賬決定' : t.wo ? '差額轉支出' : '代墊：對方全額要還'}）</p>` : `<div class="seg" id="eP">${(t.c === '報帳' ? payers() : owners()).map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
+   ${isSpecialPay(t) ? `<p class="note" style="margin:0">${esc(txPayer(t))}（${t.c === '還款' ? '還款' : t.st ? '銷賬入帳，付款人由銷賬決定' : t.wo ? '差額轉支出' : '代墊：對方全額要還'}）</p>` : ss ? `<div class="srcrow"><div class="seg" role="group" aria-label="從哪裡扣">${SRC.map(([k, tt]) => `<button data-src="${k}" aria-pressed="${k === (isPers(t) ? 'pers' : isFund(t) ? 'fund' : 'life')}">${tt}</button>`).join('')}</div><div class="seg two" id="ePay" role="group" aria-label="付款人">${PAY2.map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div></div>` : `<div class="seg" id="eP">${(t.c === '報帳' ? payers() : owners()).map(([k, tt]) => `<button data-p="${k}" aria-pressed="${t.p === k}">${tt}</button>`).join('')}</div>`}
    ${t.r ? `<a class="btn ghost" href="${driveUrl(t.r)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">查看收據照片（Google Drive）</a>` : ''}
    ${itemsSection(t)}
    <div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="eDel" style="color:var(--red)">刪除</button><span><button class="btn ghost" data-close>取消</button> <button class="btn pri" id="eSave">儲存</button></span></div>`, b => {
     let p = t.p; b.querySelectorAll('[data-p]').forEach(x => x.onclick = () => { p = x.dataset.p; b.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
+    let fund = isFund(t);
+    if (ss) { const pay = b.querySelector('#ePay'); if (pay) { const show = () => { const h = isPers({ p }); pay.style.display = h ? 'none' : ''; pay.parentNode.classList.toggle('one', h); pay.querySelectorAll('[data-p]').forEach(y => y.setAttribute('aria-pressed', y.dataset.p === p)); };
+      b.querySelectorAll('[data-src]').forEach(x => x.onclick = () => { const k = x.dataset.src; fund = k === 'fund'; if (k === 'pers') p = isPers(t) ? t.p : MYSELF(); else if (isPers({ p })) p = defPayer(); b.querySelectorAll('[data-src]').forEach(y => y.setAttribute('aria-pressed', y === x)); show(); }); show(); } }
     let info = t.cur ? { fx: t.fx, date: t.fxd, prov: !!t.fxp, want: t.fxe } : null;
     const curOf = () => b.querySelector('#eCur').value; const fxIn = b.querySelector('#eFx'); const aIn = b.querySelector('#eA');
     const upd = () => {
@@ -1910,7 +1943,8 @@ function editTxModal(mk, id) {
         const same = info && fx === info.fx;
         Object.assign(patch, { a: Math.round(fa * fx), cur: c, fa, fx, fxd: same ? info.date : fxDate(patch.d), fxp: same && info.prov ? 1 : undefined, fxe: same && info.prov ? (info.want || t.fxe || fxDate(patch.d)) : undefined });
       }
-      if (t.ai && (patch.c !== t.c || (patch.sc || '') !== (t.sc || ''))) learnHint(patch.c, patch.sc, patch.n);
+      if (ss) { if (t.ai && patch.c !== '未分類' && (patch.c !== u.c || (patch.sc || '') !== (u.sc || ''))) learnHint(patch.c, patch.sc, patch.n); Object.assign(patch, srcPatch(fund && !isPers({ p }), patch.c, patch.sc, t)); }
+      else if (t.ai && (patch.c !== t.c || (patch.sc || '') !== (t.sc || ''))) learnHint(patch.c, patch.sc, patch.n);
       updateTx(mk, id, patch); closeModal(); render();
     };
     b.querySelector('#eDel').onclick = () => { closeModal(); deleteTx(mk, id); };
@@ -1933,9 +1967,9 @@ function viewAnalysis(v) {
     const mx = Math.max(1, ...ks.map(k => tot[k]));
     return `<div class="subyr"><h3><span class="sw" style="background:${catColor(c)}"></span>${esc(c)} <span class="mute num" style="font-weight:400">${yen(all)}</span></h3><div class="bars">${ks.map(k => `<div class="row"><span>${esc(k || '未分')}</span><div><div class="track"><div class="fill" style="width:${tot[k] / mx * 100}%;background:${catColor(c)}"></div></div><div class="meta">${all ? Math.round(tot[k] / all * 100) : 0}% · 月均 ${yen(tot[k] / Math.max(1, R.length))}</div></div><span class="num" style="text-align:right">${yen(tot[k])}</span></div>`).join('') || '<p class="mute">還沒有紀錄</p>'}</div></div>`; });
   // notes ranking
-  const byNote = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.n) { const n = t.n.replace(/[’']s\s*$/, '').trim(); byNote[n] = byNote[n] || { n, a: 0, c: 0, cat: t.c }; byNote[n].a += t.a; byNote[n].c++; }
+  const byNote = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.n) { const n = t.n.replace(/[’']s\s*$/, '').trim(); byNote[n] = byNote[n] || { n, a: 0, c: 0, cat: useC(t) }; byNote[n].a += t.a; byNote[n].c++; }
   const top = Object.values(byNote).sort((a, b) => b.a - a.a).slice(0, 12);
-  const byShop = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.shop && visibleTx(t)) { const x = byShop[t.shop] = byShop[t.shop] || { n: t.shop, a: 0, c: 0, cats: {} }; x.a += t.a; x.c++; x.cats[t.c] = (x.cats[t.c] || 0) + t.a; }
+  const byShop = {}; for (const k of keys) for (const t of S.months[k].tx) if (t.c !== '報帳' && t.c !== '還款' && t.shop && visibleTx(t)) { const x = byShop[t.shop] = byShop[t.shop] || { n: t.shop, a: 0, c: 0, cats: {} }; x.a += t.a; x.c++; x.cats[useC(t)] = (x.cats[useC(t)] || 0) + t.a; }
   const topShop = Object.values(byShop).sort((a, b) => b.a - a.a).slice(0, 12).map(x => ({ ...x, cat: Object.entries(x.cats).sort((a, b) => b[1] - a[1])[0][0] }));
   const wd = Array(7).fill(0), wdN = Array(7).fill(0); const days = new Set();
   for (const k of keys) for (const t of S.months[k].tx) if (t.c === '飲食' && isShared(t)) { const d = ENGINE.pdate(t.d); wd[d.getDay()] += t.a; days.add(t.d); }
@@ -2162,11 +2196,11 @@ function viewFunds(v) {
   const rows = yk.flatMap(k => (S.months[k].tx || []).filter(t => t.c === '預算外' && isShared(t)).map(t => ({ ...t, mk: k })));
   const cats = {}; for (const t of rows) { const q = persCat(t); const x = cats[q.c] = cats[q.c] || { a: 0, subs: {} }; x.a += t.a; if (q.sc) x.subs[q.sc] = (x.subs[q.sc] || 0) + t.a; }
   const C = { total: sp, list: Object.entries(cats).sort((a, b) => b[1].a - a[1].a) }; const top = [...rows].sort((a, b) => b.a - a.a).slice(0, 10);
-  v.innerHTML = `<h1>家庭基金目前 ${yen(last.hhBal)}</h1><p class="lede">每月另外存起來、用在生活費以外的共同支出（分類「家庭基金」，2026 年叫「預算外」）。</p>
+  v.innerHTML = `<h1>家庭基金目前 ${yen(last.hhBal)}</h1><p class="lede">每月另外存起來、用在生活費以外的共同支出（記帳時選「家庭基金」；2026 年是分類「預算外」）。</p>
    <div class="grid g4" style="margin-bottom:24px">${kpi(`${yr} 年提撥`, yen(al), `月平均 ${yen(al / n)}`)}${kpi(`${yr} 年支出`, yen(sp), `月平均 ${yen(sp / n)}`)}${kpi('提撥 − 支出', yen(al - sp, true), al - sp < 0 ? '花的比存的多' : '存的比花的多', al - sp)}${kpi('目前餘額', yen(last.hhBal), `到 ${mShort(last.mk)} 底`, last.hhBal)}</div>
    <section class="card"><h2>餘額變化</h2><div class="fig sm" id="fundFig"><svg></svg></div>${legend([['月底餘額', 'var(--c6)'], ['當月支出', 'var(--slate)']])}</section>
    <div class="grid g2" style="margin-top:24px;align-items:start">
-    <section class="card"><h2>${yr} 年花在哪裡</h2>${C.list.length ? persBars(C, n) : '<p class="mute">沒有家庭基金支出</p>'}<p class="note">類別依店家與品項推測，認不出來的列為「未分類」；在明細編輯該筆可以改「分析類別」。</p></section>
+    <section class="card"><h2>${yr} 年花在哪裡</h2>${C.list.length ? persBars(C, n) : '<p class="mute">沒有家庭基金支出</p>'}<p class="note">${isNew(yr + '-12') ? '這裡的類別是記帳時選的，只表示花在哪裡，全部都從家庭基金扣。' : '類別依店家與品項推測，認不出來的列為「未分類」；點「最大的 10 筆」或明細裡的紀錄，可以改「分析類別」。'}</p></section>
     <section class="card"><h2>${yr} 年最大的 10 筆</h2><ul class="recent" id="fundTop">${top.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(persCat(t).c)}"></span><span>${esc(noteOf(t) || '（無備註）')}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(catLabel(persCat(t)))}</span></span><span class="pill ${esc(t.p)}">${esc(txPayer(t))}</span><span class="num amt">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有紀錄</li>'}</ul></section></div>
    <section class="card" style="margin-top:24px"><h2>每月明細</h2><div class="scroll"><table id="fundTab"><thead><tr><th>月份</th><th class="r">提撥</th><th class="r">支出</th><th class="r">增減</th><th class="r">月底餘額</th></tr></thead><tbody>
    ${R.map(r => { const a = +S.months[r.mk].hhAllot || 0; return `<tr><td>${mLabel(r.mk)}</td><td class="r num">${yen(a)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num ${cls(a - r.hhSpent)}">${yen(a - r.hhSpent, true)}</td><td class="r num ${cls(r.hhBal)}"><b>${yen(r.hhBal)}</b></td></tr>`; }).join('')}
@@ -2328,7 +2362,7 @@ function catEditorHTML(st) {
    ${st.lifeCats.map(c => `<div class="catrow"><div class="hd"><span class="sw" style="background:${catColor(c)}"></span><input class="inp" data-rn-main="${esc(c)}" value="${esc(c)}" aria-label="主分類名稱"><button class="btn ghost sm" data-del-main="${esc(c)}" style="color:var(--red)">刪除</button></div>
     <div class="chips">${(st.subCats[c] || []).map(x => `<button class="chip sub" data-sub-ed="${esc(c + '|' + x)}">${esc(x)}</button>`).join('')}<input class="inp" data-add-sub="${esc(c)}" placeholder="＋ 子分類" style="width:8.5em;min-height:36px;padding:4px 10px" aria-label="新增 ${esc(c)} 的子分類"></div></div>`).join('')}
    <div class="hd" style="display:flex;gap:8px;margin-top:12px"><input class="inp" id="addMain" placeholder="＋ 新增主分類（輸入名稱後按 Enter）"></div>
-   <p class="note">「家庭基金」（2026 年叫預算外）與「報帳」是固定的特殊分類，沒有子分類。「飲食」用來算每日預算，不能改名或刪除。</p></section>`;
+   <p class="note">「報帳」是固定的特殊分類。家庭基金從 2027 年起不是分類，記帳時在「從哪裡扣」選（2026 年的分類叫「預算外」）。「飲食」用來算每日預算，不能改名或刪除。</p></section>`;
 }
 function bindCatEditor(v, st) {
   const done = () => { migrateSubs(); touchMeta('settings'); render(); };
@@ -2340,18 +2374,18 @@ function bindCatEditor(v, st) {
     if (old === '飲食') { toast('「飲食」用來算每日預算，不能改名'); el.value = old; return; }
     const why = bad(nw) || (allCats().includes(nw) ? `「${nw}」已經存在` : ''); if (why) { toast(why); el.value = old; return; }
     st.lifeCats[st.lifeCats.indexOf(old)] = nw; st.subCats[nw] = st.subCats[old] || []; delete st.subCats[old];
-    allMonths(m => { if (m.cats && old in m.cats) { m.cats[nw] = m.cats[old]; delete m.cats[old]; } for (const t of m.tx || []) if (t.c === old) t.c = nw; });
+    allMonths(m => { if (m.cats && old in m.cats) { m.cats[nw] = m.cats[old]; delete m.cats[old]; } for (const t of m.tx || []) { if (t.c === old) t.c = nw; else if (hasUse(t, old)) setUse(t, nw, parseCatVal(t.ac).sc); } });
     if (S.draft.c === old) S.draft.c = nw; if (S.ledger.cat && parseCatVal(S.ledger.cat).c === old) S.ledger.cat = '';
     toast(`已改名為「${nw}」，預算與紀錄都跟著改`); done();
   });
   v.querySelectorAll('[data-del-main]').forEach(b => b.onclick = () => {
     const c = b.dataset.delMain; if (c === '飲食') { toast('「飲食」用來算每日預算，不能刪除'); return; }
     const others = st.lifeCats.filter(x => x !== c); if (!others.length) { toast('至少要有一個主分類'); return; }
-    let n = 0; for (const k of monthKeys()) n += (S.months[k].tx || []).filter(t => t.c === c).length;
+    let n = 0; for (const k of monthKeys()) n += (S.months[k].tx || []).filter(t => hasUse(t, c)).length;
     modal(`<h2>刪除主分類「${esc(c)}」？</h2><p>${n} 筆紀錄與各月的預算會移到：</p><select class="inp" id="dmT">${others.map(x => `<option>${esc(x)}</option>`).join('')}</select><p class="note">紀錄會依備註重新對應到新主分類的子分類。</p>
      <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="dmOk">刪除並移過去</button></div>`, box => {
       box.querySelector('#dmOk').onclick = () => { const to = box.querySelector('#dmT').value;
-        allMonths(m => { if (m.cats && c in m.cats) { m.cats[to] = (+m.cats[to] || 0) + (+m.cats[c] || 0); delete m.cats[c]; } for (const t of m.tx || []) if (t.c === c) { t.c = to; t.sc = guessSub(to, t); if (!t.sc) delete t.sc; } });
+        allMonths(m => { if (m.cats && c in m.cats) { m.cats[to] = (+m.cats[to] || 0) + (+m.cats[c] || 0); delete m.cats[c]; } for (const t of m.tx || []) if (hasUse(t, c)) setUse(t, to, guessSub(to, t)); });
         st.lifeCats = others; delete st.subCats[c]; if (S.draft.c === c) S.draft.c = to; S.ledger.cat = '';
         closeModal(); toast(`已刪除「${c}」，紀錄與預算移到「${to}」`); done(); };
     });
@@ -2365,7 +2399,7 @@ function bindCatEditor(v, st) {
   });
   v.querySelectorAll('[data-sub-ed]').forEach(b => b.onclick = () => {
     const { c, sc: x } = parseCatVal(b.dataset.subEd); const subs = st.subCats[c] || [];
-    let n = 0; for (const k of monthKeys()) n += (S.months[k].tx || []).filter(t => t.c === c && t.sc === x).length;
+    let n = 0; for (const k of monthKeys()) n += (S.months[k].tx || []).filter(t => hasUse(t, c, x)).length;
     modal(`<h2>子分類「${esc(x)}」</h2><p class="note">${n} 筆紀錄</p>
      <label class="field">名稱<input class="inp" id="seN" value="${esc(x)}"></label>
      <label class="field">主分類<select class="inp" id="seM">${st.lifeCats.map(m => `<option ${m === c ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select><span class="note">移到別的主分類後，這些紀錄改用那個主分類的預算。</span></label>
@@ -2375,14 +2409,14 @@ function bindCatEditor(v, st) {
         const tsubs = st.subCats[to] = st.subCats[to] || [];
         const why = bad(nn) || (tsubs.includes(nn) && !(to === c && nn === x) ? `「${to}」已經有「${nn}」` : ''); if (why) { toast(why); return; }
         if (to === c) subs[subs.indexOf(x)] = nn; else { subs.splice(subs.indexOf(x), 1); tsubs.push(nn); }
-        eachTx(t => { if (t.c !== c || t.sc !== x) return false; t.c = to; t.sc = nn; return true; });
+        eachTx(t => { if (!hasUse(t, c, x)) return false; setUse(t, to, nn); return true; });
         if (S.ledger.cat === catVal(c, x)) S.ledger.cat = catVal(to, nn);
         closeModal(); toast(to === c ? `已改名為「${nn}」` : `已把「${nn}」移到「${to}」（${n} 筆）`); done();
       };
       box.querySelector('#seDel').onclick = () => {
         const rest = subs.filter(y => y !== x);
         ask(`刪除子分類「${x}」？`, n ? (rest.length ? `${n} 筆紀錄會依備註重新分到「${rest.join('、')}」。` : `${n} 筆紀錄只保留主分類「${c}」。`) : '目前沒有紀錄用到它。', '刪除', () => {
-          st.subCats[c] = rest; eachTx(t => { if (t.c !== c || t.sc !== x) return false; const g = guessSub(c, t, rest); if (g) t.sc = g; else delete t.sc; return true; });
+          st.subCats[c] = rest; eachTx(t => { if (!hasUse(t, c, x)) return false; setUse(t, c, guessSub(c, t, rest)); return true; });
           if (S.ledger.cat === catVal(c, x)) S.ledger.cat = ''; closeModal(); done();
         }, true);
       };
@@ -2515,7 +2549,7 @@ function applyReset(keep, opt) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v53';
+const APP_VERSION = 'kk-v54';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
