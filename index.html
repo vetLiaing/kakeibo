@@ -268,7 +268,8 @@ const ENGINE = (() => {
       if (prev && prev.mk.slice(0, 4) !== mk.slice(0, 4)) { ytd = 0; ytdP = 0; } // 年度累計每年一月歸零
       const m = months[mk]; const tx = m.tx || [];
       const incL = +m.incL || 0, incP = +m.incP || 0;
-      const sL = incL + incP ? incL / (incL + incP) : 0.5, sP = 1 - sL;
+      const rst = m.rst, cnt = t => !rst || t.c === '報帳' || !!t.ws; // rst：年度重置後只留下專案紀錄的月份，不影響預算、基金與存錢，只算報帳分攤
+      const sL = rst ? (rst.sL ?? 0.5) : incL + incP ? incL / (incL + incP) : 0.5, sP = 1 - sL;
       const shared = t => t.p === 'L' || t.p === 'P' || t.p == null;
       const cat = {};
       for (const c of cats) {
@@ -276,7 +277,7 @@ const ENGINE = (() => {
         const ct = tx.filter(t => t.c === c && shared(t)); const spent = sum(ct, t => t.a);
         const deficit = prev ? Math.min(prev.cat[c]?.remain ?? 0, 0) : 0;
         const subs = {}; for (const t of ct) { const k = t.sc || ''; subs[k] = (subs[k] || 0) + t.a; } // 子分類花費（共用主分類預算）
-        cat[c] = { budget, spent, deficit, remain: budget - spent + deficit, subs };
+        cat[c] = { budget, spent, deficit: rst ? 0 : deficit, remain: rst ? 0 : budget - spent + deficit, subs };
       }
       const lifeSpent = sum(cats, c => cat[c].spent), lifeBudget = sum(cats, c => cat[c].budget);
       const lifeRemain = sum(cats, c => cat[c].remain), lifeDeficit = sum(cats, c => cat[c].deficit);
@@ -289,15 +290,15 @@ const ENGINE = (() => {
       const hhPrev = prev ? prev.hhBal : (op.hh || 0), psPrev = prev ? prev.psBal : (op.ps || 0);
       const jrPrev = prev ? prev.jrBal : (op.jr || 0), prPrev = prev ? prev.prBal : (op.pr || 0);
       const puPrev = prev ? prev.puCum : (op.pu || 0);
-      const hhBal = hhPrev + (+m.hhAllot || 0) - hhSpent, psBal = psPrev + (+m.psAllot || 0) - psSpent;
+      const hhBal = rst ? hhPrev : hhPrev + (+m.hhAllot || 0) - hhSpent, psBal = rst ? psPrev : psPrev + (+m.psAllot || 0) - psSpent;
       const jrBal = jrPrev + jrChange, prBal = prPrev + prChange;
       // Pu 個人：預算外基金與個人報帳（付款人 Q＝Pu 自付）
       const qpsSpent = sum(tx.filter(t => t.p === 'Q' && inPers(t)), t => t.a);
       const qChange = sum(tx.filter(t => t.c === '報帳' && t.p === 'Q'), t => t.a);
       const qpsPrev = prev ? prev.qpsBal : (op.psq || 0), qPrev = prev ? prev.qBal : (op.prq || 0);
-      const qpsBal = qpsPrev + (+m.psAllotP || 0) - qpsSpent, qBal = qPrev + qChange;
+      const qpsBal = rst ? qpsPrev : qpsPrev + (+m.psAllotP || 0) - qpsSpent, qBal = qPrev + qChange;
       const jr = t => t.c === '報帳' && joint.has(t.pj); // 共同報帳專案：代墊與銷賬由兩人平分，不用收入比例
-      const paidL = sum(tx.filter(t => t.p === 'L' && t.c !== '還款' && !jr(t)), t => t.a), paidP = sum(tx.filter(t => t.p === 'P' && t.c !== '還款' && !jr(t)), t => t.a);
+      const paidL = sum(tx.filter(t => t.p === 'L' && t.c !== '還款' && !jr(t) && cnt(t)), t => t.a), paidP = sum(tx.filter(t => t.p === 'P' && t.c !== '還款' && !jr(t) && cnt(t)), t => t.a);
       const rbL = sum(tx.filter(t => jr(t) && t.p === 'L' && !t.wo), t => t.a), rbP = sum(tx.filter(t => jr(t) && t.p === 'P' && !t.wo), t => t.a);
       const rbShareP = (rbL + rbP) / 2 - rbP;
       const lifeShareP = (paidL + paidP) * sP - paidP;
@@ -306,16 +307,16 @@ const ENGINE = (() => {
       const fixedShareP = (fxL + fxP) * sP - fxP;
       const advSum = sum(m.advances || [], a => +a.a || 0);
       // 代墊：幫對方付的錢對方全額要還（t.p＝支出的主人 Q/S，t.by＝實際付錢的人 L/P）；還款：分類「還款」，p＝還錢的人
-      const advTx = sum(tx.filter(t => t.p === 'Q' && t.by === 'L'), t => t.a) - sum(tx.filter(t => t.p === 'S' && t.by === 'P'), t => t.a);
-      const repayTx = sum(tx.filter(t => t.c === '還款' && t.p === 'P'), t => t.a) - sum(tx.filter(t => t.c === '還款' && t.p === 'L'), t => t.a);
+      const advTx = sum(tx.filter(t => t.p === 'Q' && t.by === 'L' && cnt(t)), t => t.a) - sum(tx.filter(t => t.p === 'S' && t.by === 'P' && cnt(t)), t => t.a);
+      const repayTx = sum(tx.filter(t => t.c === '還款' && t.p === 'P' && cnt(t)), t => t.a) - sum(tx.filter(t => t.c === '還款' && t.p === 'L' && cnt(t)), t => t.a);
       const mEnd = eom(mk), mStart = pdate(mk + '-01');
-      const instOn = (assetsDoc?.inst || []).filter(x => activeAt(x.d, x.m, mEnd));
+      const instOn = (rst ? [] : assetsDoc?.inst || []).filter(x => activeAt(x.d, x.m, mEnd));
       const instHH = instOn.filter(x => (x.owner || '家庭') === '家庭'); const instMon = x => Math.ceil(x.a / x.m);
       const instRepay = sum(instHH, instMon);                                   // 家庭分期：從家庭可支配預算扣除
       const instShareP = instRepay * sP - sum(instHH.filter(x => x.p === 'P'), instMon); // 依收入比例由兩人負擔
       const puMonth = lifeShareP + fixedShareP + rbShareP + instShareP;
       const puCum = puPrev + puMonth - (+m.repay || 0) - repayTx + advSum + advTx;
-      const dep = own => sum((assetsDoc?.assets || []).filter(a => (a.owner || '個人') === own && activeAt(a.d, a.m, mEnd)), a => assetMonthly(a, infl));
+      const dep = own => sum((rst ? [] : assetsDoc?.assets || []).filter(a => (a.owner || '個人') === own && activeAt(a.d, a.m, mEnd)), a => assetMonthly(a, infl));
       const depPS = dep('個人'), depHH = dep('家庭'), depPu = dep('Pu');
       const deduct = fixedTotal + (+m.hhAllot || 0);  // 總預算 − 共同固定 − 家庭預算外 ＝ 生活支出預算
       const disposable = (+m.budgetTotal || 0) - deduct;
@@ -665,7 +666,7 @@ $('#sync').addEventListener('click', () => { if (!SY.url) go('settings'); else s
 
 function ensureMonth(mk) {
   if (S.months[mk]) return S.months[mk];
-  const keys = monthKeys().filter(k => k < mk); const base = keys.length ? S.months[keys[keys.length - 1]] : null;
+  const keys = monthKeys().filter(k => k < mk); const live = keys.filter(k => !S.months[k].rst); const base = live.length ? S.months[live[live.length - 1]] : null;
   const m = base ? { ...clone(base), tx: [], del: [], repay: 0, advances: [], retain: 0 }
     : { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, lifeTotal: 0, bv3: 1, tx: [], del: [] };
   S.months[mk] = m; return m;
@@ -1568,7 +1569,7 @@ function subRows(c, x, cap) { // 月總覽：主分類下面列出各子分類�
 // 建議 ＝ 把預估有結餘的分類與尚未分配的可支配預算，移給預估會超支的分類；總額不變，取整到千位
 function budgetAdvice(mk) {
   const m = S.months[mk], r = RES[mk]; const cats = settings().lifeCats; const tm = mkOf(todayStr());
-  const hist = monthKeys().filter(k => k < mk && RES[k]).slice(-3);
+  const hist = monthKeys().filter(k => k < mk && RES[k] && !S.months[k].rst).slice(-3);
   const elapsed = mk < tm ? 1 : mk > tm ? 0 : Math.min(1, r.days / r.dim);
   const cat = {};
   for (const c of cats) {
@@ -1749,11 +1750,11 @@ function txCsv(rows) {
   const body = rows.map(t => [t.mk || t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', csvOwner(t), t.c === '預算外' ? offName(t) : t.c, t.sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
   return csvText([head, ...body]);
 }
-async function saveCsv(name, text) {
-  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
-  try { const file = new File([blob], name, { type: 'text/csv' });
-    if (isPhone() && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); toast('已匯出 ' + name);
+async function saveCsv(name, text, type = 'text/csv') { // 成功回傳 true；使用者取消分享回傳 false
+  const blob = new Blob([text], { type: type + ';charset=utf-8' });
+  try { const file = new File([blob], name, { type });
+    if (isPhone() && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return true; } } catch (e) { if (e && e.name === 'AbortError') return false; }
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); toast('已匯出 ' + name); return true;
 }
 const sortMk = t => t.mk || t.d.slice(0, 7);   // 記在哪個月；日期可能落在別的月份
 const sortCsv = rows => rows.sort((a, b) => sortMk(a) < sortMk(b) ? -1 : sortMk(a) > sortMk(b) ? 1 : (b.kind ? 1 : 0) - (a.kind ? 1 : 0) || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));   // 每月固定支出排在該月最前面
@@ -2058,7 +2059,7 @@ function bindList(root, id, arr, cols, onChange, blank) {
   root.querySelector(`[data-addrow="${id}"]`).onclick = () => { arr.push(clone(blank)); onChange(); render(); };
 }
 function persHint(mk) { // 近幾個月平均個人支出，給編個人預算參考
-  const ks = monthKeys().filter(k => k < mk && k < mkOf(todayStr())).slice(-6); if (!ks.length) return '個人支出的總額，不分類別';
+  const ks = monthKeys().filter(k => k < mk && k < mkOf(todayStr()) && !S.months[k].rst).slice(-6); if (!ks.length) return '個人支出的總額，不分類別';
   return `${isNew(mk) ? '個人支出的總額，不分類別' : '2027 年起涵蓋全部個人支出'}；近 ${ks.length} 個月平均花 ${yen(persSpend(ks).total / ks.length)}`;
 }
 function viewMonth(v) {
@@ -2406,6 +2407,7 @@ function viewSettings(v) {
     <label class="field">記帳時可選的幣別（ISO 代碼，逗號分隔）<input class="inp" id="stCur" value="${esc(curList().join(', '))}"></label>
     ${fxTableHTML()}
     <p class="note">外幣紀錄會換算成日圓計入預算與分攤，同時保留原幣金額與當時的匯率。匯率依「消費日期」：每個日期第一次用到外幣時查一次那天的匯率（今天用 open.er-api.com；過去日期用 currency-api 的歷史匯率），之後同一天的外幣都沿用同一份，並同步給另一台裝置。查不到時（例如離線）先用最接近的日期的匯率並標為「暫定」，查到那天的匯率後自動更新。</p></section>
+   <section class="card" style="margin-top:20px"><h2>年度重置（${RST_FROM.slice(0, 4)}）</h2><p class="note" style="margin-top:0">清掉 ${+RST_FROM.slice(0, 4) - 1} 年底以前的資料，從 ${mLabel(RST_FROM)}重新開始。存款現金流完整保留，專案與報帳可勾選要留下的專案。${st.resetAt ? `上次重置：${esc(st.resetAt)}。` : `現在可以先預覽，${RST_FROM.replace('-', '/')}/01 起才能執行。`}</p><button class="btn" id="yrReset">預覽與執行…</button></section>
    <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="expAllCsv">匯出全部明細 CSV</button><button class="btn ghost" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
    <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
    <p class="note">App 版本 ${APP_VERSION} · 裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
@@ -2424,15 +2426,90 @@ function viewSettings(v) {
   const keep = () => { const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim(); if (url === SY.url && tok === SY.token) return; if (url !== SY.url) { SY.seq = 0; SY.revs = {}; } SY.url = url; SY.token = tok; saveLocal(); updSync(); };
   $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
   $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
+  $('#yrReset').onclick = resetModal;
   $('#expAllCsv').onclick = exportAllCsv;
-  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, cashP: S.meta.cashP, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
+  $('#exp').onclick = () => { const json = fullJson(); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
   $('#resetDev').onclick = () => ask('清除這台裝置的資料？', pendingCount() ? `還有 ${pendingCount()} 份資料沒同步，清除後會遺失。` : '雲端資料不受影響，之後可以重新下載。', '清除', () => { try { localStorage.removeItem(LS_DATA); localStorage.removeItem(LS_SYNC); } catch { } location.reload(); }, true);
 }
 
+// ================= 年度重置 =================
+// 刪除 RST_FROM 以前的月份；保留的專案留在原月份（日期、付款人、銷賬連結不變），該月標 rst，不影響預算、基金與存錢
+const RST_FROM = '2027-01', RST_KEEP = /海外.*派遣|派遣.*海外|生理[學学]/;
+const fullJson = () => JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, cashP: S.meta.cashP, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj });
+const syncIdle = async () => { for (let i = 0; i < 80 && syncing; i++) await new Promise(r => setTimeout(r, 500)); };
+async function syncAll() { // 回傳問題說明；空字串＝兩邊一致
+  if (!SY.url || !SY.token) return ''; if (!navigator.onLine) return '目前離線，連上網路才能重置';
+  await syncIdle(); await syncNow(); await syncIdle();
+  if (SY.err) return '同步失敗：' + SY.err; if (pendingCount()) return `還有 ${pendingCount()} 份資料沒同步完，請稍後再試`; return '';
+}
+function resetData(keep, opt) { // keep：要保留的專案 id；opt：budget／assets／bal 是否沿用。只算出新資料，不寫入
+  const old = monthKeys().filter(k => k < RST_FROM), last = RES[old.at(-1)] || {}; const months = {}; const inKeep = t => !!t.pj && keep.has(t.pj);
+  const blank = { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, psAllotP: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, lifeTotal: 0, bv3: 1 };
+  for (const k of old) { const m = S.months[k]; const tx = (m.tx || []).filter(inKeep); if (tx.length) months[k] = { ...clone(blank), tx: clone(tx), del: [], rst: { sL: RES[k]?.sL ?? 0.5 } }; }
+  const src = old.filter(k => !S.months[k].rst).at(-1);
+  for (const k of monthKeys().filter(k => k >= RST_FROM)) { const m = clone(S.months[k]); for (const t of m.tx || []) if (t.pj && !keep.has(t.pj)) delete t.pj; months[k] = m; }
+  if (!months[RST_FROM]) months[RST_FROM] = { ...clone(src ? S.months[src] : blank), tx: [], del: [], repay: 0, advances: [], retain: 0 };
+  if (!opt.budget) { const { repay, advances, retain, ...b } = clone(blank); for (const k of Object.keys(months)) if (k >= RST_FROM) Object.assign(months[k], clone(b)); }
+  const proj = { ...(S.meta.proj || {}), list: clone(projList().filter(p => keep.has(p.id))) };
+  const reimb = S.meta.reimb ? { ...S.meta.reimb, events: clone((S.meta.reimb.events || []).filter(e => keep.has(e.id))) } : null;
+  const assets = opt.assets ? S.meta.assets : { assets: [], inst: [], inflation: S.meta.assets?.inflation ?? 0.03 };
+  const b = opt.bal ? last : {}; const st = clone(settings()); st.opening = { hh: b.hhBal || 0, ps: b.psBal || 0, psq: b.qpsBal || 0, jr: 0, pr: 0, prq: 0, pu: 0 };
+  // Pu 應付累計要從 0（或原餘額）開始：先抵掉保留的報帳在年底前已算進去的分攤，之後入帳才會正確平分
+  const joint = new Set(proj.list.filter(p => p.type === 'r' && p.joint).map(p => p.id));
+  const om = Object.fromEntries(Object.entries(months).filter(([k]) => k < RST_FROM)); const pre = Object.values(ENGINE.compute(om, st, assets, new Date(), joint)).at(-1);
+  st.opening.pu = Math.round(((b.puCum || 0) - (pre ? pre.puCum : 0)) * 100) / 100; st.resetAt = todayStr();
+  return { months, proj, reimb, assets, settings: st, gone: old.filter(k => !months[k]) };
+}
+async function resetModal() {
+  toast('正在同步最新資料…'); let why = await syncAll();
+  const old = monthKeys().filter(k => k < RST_FROM); const y = +RST_FROM.slice(0, 4) - 1; const snap = () => fullJson(); let base = snap(), saved = false;
+  const all = old.flatMap(k => S.months[k].tx || []); const last = RES[old.at(-1)] || {};
+  const every = monthKeys().flatMap(k => (S.months[k].tx || []).map(t => ({ t, k })));
+  const info = f => { const x = every.filter(o => f(o.t)); return { n: x.length, nw: x.filter(o => o.k >= RST_FROM).length, open: x.filter(o => o.t.c === '報帳').reduce((s, o) => s + o.t.a, 0) }; };
+  const ps = projList().map(p => ({ p, on: RST_KEEP.test(p.name), ...info(t => t.pj === p.id) })).sort((a, b) => b.on - a.on);
+  const un = info(t => t.c === '報帳' && !projOf(t.pj)); const A = S.meta.assets || {}; const early = mkOf(todayStr()) < RST_FROM;
+  const chk = (id, on, t, d) => `<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)"><input type="checkbox" ${id} ${on ? 'checked' : ''} style="margin-top:3px;flex:none;width:18px;height:18px"><span>${t}<br><span class="note">${d}</span></span></label>`;
+  modal(`<h2>年度重置：從 ${mLabel(RST_FROM)}重新開始</h2>
+   <h3>要保留的專案</h3>${ps.map(x => chk(`data-rp="${esc(x.p.id)}"`, x.on, esc(x.p.name), `${x.p.type === 'r' ? '報帳' : '一般'} · ${x.n} 筆${x.p.type === 'r' ? ` · 未銷 ${yen(x.open)}` : ''}${x.p.closed ? ' · 已結案' : ''}${x.nw ? ` · 其中 ${x.nw} 筆在 ${y + 1} 年` : ''}`)).join('') || '<p class="note">目前沒有專案。</p>'}
+   ${un.n - un.nw > 0 ? `<p class="note"><b>未指定專案的報帳 ${un.n - un.nw} 筆會刪除。</b>要留下的，請先到「專案與報帳」把它加入要保留的專案。</p>` : ''}
+   <h3 style="margin-top:16px">要不要沿用</h3>
+   ${chk('id="roB"', true, '預算、收入與固定支出設定', '只沿用設定，不含紀錄。取消勾選會全部變成 0。')}
+   ${chk('id="roA"', false, '折舊資產與分期', `${(A.assets || []).length} 項資產、${(A.inst || []).length} 項分期`)}
+   ${chk('id="roF"', false, `${y} 年底餘額當作期初`, `家庭基金 ${yen(last.hhBal)} · Liang 個人預算 ${yen(last.psBal)} · Pu 個人預算 ${yen(last.qpsBal)} · Pu 應付累計 ${yen(last.puCum)}。不勾選就從 0 開始，等於兩人在年底前已經結清。`)}
+   <div id="rsSum" class="panel" style="margin-top:16px"></div>
+   <p class="note">存款現金流（兩人的帳戶與全部快照）、分類、幣別、同步設定不變。Google Drive 上的收據照片不會刪除。執行前請確認另一台裝置也已更新並同步。</p>
+   <p class="note neg" id="rsWhy"></p>
+   <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>關閉</button><button class="btn" id="rsBak">1. 下載完整備份</button><button class="btn pri" id="rsGo">2. 執行重置</button></div>`, b => {
+    const keep = () => new Set([...b.querySelectorAll('[data-rp]:checked')].map(e => e.dataset.rp));
+    const opts = () => ({ budget: b.querySelector('#roB').checked, assets: b.querySelector('#roA').checked, bal: b.querySelector('#roF').checked });
+    const upd = () => { const k = keep(); const kn = all.filter(t => t.pj && k.has(t.pj)).length; const lose = ps.filter(x => !k.has(x.p.id) && x.p.type === 'r' && x.open > 0.5);
+      b.querySelector('#rsSum').innerHTML = `會刪除 ${y} 年底以前的 <b>${all.length - kn}</b> 筆紀錄和 <b>${ps.length - k.size}</b> 個專案，保留 <b>${kn}</b> 筆專案紀錄和 <b>${k.size}</b> 個專案。${lose.length ? `<br><span class="neg">注意：要刪除的專案裡還有未銷的報帳：${lose.map(x => `${esc(x.p.name)} ${yen(x.open)}`).join('、')}</span>` : ''}`;
+      b.querySelector('#rsWhy').textContent = early ? `${RST_FROM.replace('-', '/')}/01 起才能執行，現在只能預覽和下載備份。` : why || (saved ? '' : '先下載備份，才能執行。');
+      b.querySelector('#rsGo').disabled = early || !!why || !saved; b.querySelector('#rsGo').style.opacity = b.querySelector('#rsGo').disabled ? .4 : 1; };
+    b.querySelectorAll('input').forEach(e => e.onchange = upd); upd();
+    b.querySelector('#rsBak').onclick = async () => { base = snap(); if (await saveCsv(`家計簿-完整備份-${todayStr()}.json`, base, 'application/json')) { saved = true; upd(); } };
+    b.querySelector('#rsGo').onclick = async () => {
+      if (early || !saved) return; const go = b.querySelector('#rsGo'); go.disabled = true; go.textContent = '同步中…'; const k = keep(), o = opts();
+      why = await syncAll(); await rqRefresh(); if (!why && RQ.items.length) why = `還有 ${RQ.items.length} 張收據在等待辨識，請先處理完`;
+      if (!b.contains(go)) return; go.textContent = '2. 執行重置'; if (why) { upd(); return; }
+      if (snap() !== base) { toast('資料在備份後有變動，請重新確認並備份'); resetModal(); return; }
+      ask('確定執行年度重置？', `${y} 年底以前的資料會從所有裝置刪除。要復原，只能用剛才下載的備份檔「匯入 JSON（覆蓋）」。`, '執行重置', () => applyReset(k, o), true);
+    };
+  });
+}
+function applyReset(keep, opt) {
+  const N = resetData(keep, opt); const revive = Object.keys(N.months);
+  S.months = N.months; S.meta.proj = N.proj; S.meta.assets = N.assets; S.meta.settings = N.settings; if (N.reimb) S.meta.reimb = N.reimb;
+  for (const k of N.gone) removeMonthDoc(k); for (const k of revive) persist('m', k);
+  for (const k of ['proj', 'assets', 'settings', ...(N.reimb ? ['reimb'] : [])]) persist('x', k);
+  if (S.draft.pj && !keep.has(S.draft.pj)) { S.draft.pj = ''; ls.set('kk.pj', ''); } S.projSel = null; S.ledger.proj = '';
+  recompute(); S.cur = S.months[mkOf(todayStr())] ? mkOf(todayStr()) : RST_FROM; toast('已重置，從 ' + mLabel(RST_FROM) + '開始'); go('overview'); syncNow();
+}
+
 // ================= service worker =================
-const APP_VERSION = 'kk-v51';
+const APP_VERSION = 'kk-v52';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
