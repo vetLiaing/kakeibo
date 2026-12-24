@@ -553,6 +553,7 @@ function migrateSubs() { // 舊設定加上預設子分類；沒有子分類的�
   eachTx(t => { if (t.sc || !st.lifeCats.includes(t.c) || !subsOf(t.c).length) return false; t.sc = guessSub(t.c, t); return true; });
 }
 const monthKeys = () => Object.keys(S.months).sort();
+const yearKeys = y => monthKeys().filter(k => k.startsWith(y + '-'));
 let RES = {}; // computed results
 const recompute = () => { RES = ENGINE.compute(S.months, settings(), S.meta.assets || {}, new Date(), new Set((S.meta.proj?.list || []).filter(p => p.type === 'r' && p.joint).map(p => p.id))); };
 
@@ -1652,6 +1653,7 @@ function viewOverview(v) {
   v.innerHTML = `
    <h1>${mLabel(mk)}家庭支出 ${yen(r.hhTotal)}，${verdict}</h1>
    <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭基金 ${yen(m.hhAllot)}</p>
+   ${expBtn}
    <div class="grid g4" style="margin-bottom:24px">
     ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeBudget)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}`, r.lifeRemain)}
     ${kpi('飲食 每日平均', yen(r.avgFood), `每日預算 ${yen(r.foodDaily)} · ${r.foodOver > 0 ? '透支 ' + yen(r.foodOver) : '結餘 ' + yen(-r.foodOver)}`, -r.foodOver)}
@@ -1687,6 +1689,7 @@ function viewOverview(v) {
       <tr><td>折舊（個人＋家庭份）</td><td class="r num">${yen(-(r.depPu + r.depHH * r.sP))}</td></tr><tr><td>提撥（家庭基金份＋${r.pers ? '個人預算' : '個人預算外'}）</td><td class="r num">${yen(-(r.hhAllotShareP + (m.psAllotP || 0)))}</td></tr>
       <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balanceP)}">${yen(r.balanceP)}</td></tr></tbody></table><p class="note">「個人」的紀錄只出現在 Pu 的裝置上；基金、個人預算與報帳另外累計。</p></section>`}
    </div>`;
+  $('#expPer').onclick = () => exportModal('month');
   bindBudgetCard(v, mk, m, r);
   lineChart($('#paceFig'), cum.map((_, i) => String(i + 1)), [{ name: '預算步調', values: pace, color: 'var(--slate)', dash: true, w: 1.6 }, { name: '累計', values: cumShown, color: 'var(--red)', end: true }]);
 }
@@ -1695,7 +1698,7 @@ const fundRow = (n, p, c, b) => `<tr><td>${esc(n)}</td><td class="r num">${yen(p
 
 // ================= ledger =================
 function ledgerRows() {
-  const L = S.ledger; const keys = L.scope === 'year' ? monthKeys() : [S.cur];
+  const L = S.ledger; const keys = L.scope === 'year' ? yearKeys(S.cur.slice(0, 4)) : [S.cur];
   let rows = []; for (const k of keys) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k });
   if (L.cat) { const q = parseCatVal(L.cat); rows = rows.filter(t => t.c === q.c && (!q.sc || t.sc === q.sc)); }
   if (L.payer) rows = rows.filter(t => t.p === L.payer);
@@ -1740,10 +1743,11 @@ function fixedRows(keys, payer) {
   }
   return out;
 }
+const csvText = rows => '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';     // BOM：讓 Excel / Numbers 正確讀中文
 function txCsv(rows) {
   const head = ['月份', '日期', '類型', '歸屬', '分類', '子分類', '金額(JPY)', '店家', '品項／備註', '付款人', '幣別', '原幣金額', '匯率', '專案', '收據'];
-  const body = rows.map(t => [t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', csvOwner(t), t.c === '預算外' ? offName(t) : t.c, t.sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
-  return '﻿' + [head, ...body].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';     // BOM：讓 Excel / Numbers 正確讀中文
+  const body = rows.map(t => [t.mk || t.d.slice(0, 7), t.kind ? '' : t.d, t.kind || '明細', csvOwner(t), t.c === '預算外' ? offName(t) : t.c, t.sc || '', t.a, t.shop || '', t.n || '', csvPayer(t), t.cur || 'JPY', t.cur ? t.fa : '', t.cur ? t.fx : '', projName(t.pj), t.r ? 'https://drive.google.com/file/d/' + t.r + '/view' : '']);
+  return csvText([head, ...body]);
 }
 async function saveCsv(name, text) {
   const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
@@ -1751,25 +1755,61 @@ async function saveCsv(name, text) {
     if (isPhone() && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); toast('已匯出 ' + name);
 }
-const sortCsv = rows => rows.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : (b.kind ? 1 : 0) - (a.kind ? 1 : 0));   // 每月固定支出排在該月最前面
+const sortMk = t => t.mk || t.d.slice(0, 7);   // 記在哪個月；日期可能落在別的月份
+const sortCsv = rows => rows.sort((a, b) => sortMk(a) < sortMk(b) ? -1 : sortMk(a) > sortMk(b) ? 1 : (b.kind ? 1 : 0) - (a.kind ? 1 : 0) || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));   // 每月固定支出排在該月最前面
 function exportLedgerCsv(rows) {
   const L = S.ledger; const scope = L.scope === 'year' ? S.cur.slice(0, 4) : S.cur; const filt = L.cat || L.payer || L.proj || L.q ? '-篩選' : '';
-  const fx = L.cat || L.proj || L.q ? [] : fixedRows(L.scope === 'year' ? monthKeys() : [S.cur], L.payer);   // 有分類／專案／搜尋篩選時只匯出明細
+  const fx = L.cat || L.proj || L.q ? [] : fixedRows(L.scope === 'year' ? yearKeys(S.cur.slice(0, 4)) : [S.cur], L.payer);   // 有分類／專案／搜尋篩選時只匯出明細
   if (!rows.length && !fx.length) { toast('沒有可匯出的紀錄'); return; }
   saveCsv(`家計簿-${scope}${filt}.csv`, txCsv(sortCsv([...fx, ...rows])));
 }
 function exportAllCsv() {
-  const rows = []; for (const k of monthKeys()) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push(t);
+  const rows = []; for (const k of monthKeys()) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k });
   rows.push(...fixedRows(monthKeys()));
   if (!rows.length) { toast('沒有可匯出的紀錄'); return; }
   saveCsv(`家計簿-全部明細-${todayStr()}.csv`, txCsv(sortCsv(rows)));
 }
+// 每月一列的統計總表；多個月時最後加合計（餘額與累計欄不加總）
+function sumCsv(keys) {
+  const cats = settings().lifeCats; const P = personalRows(keys); const who = ME === 'L' ? 'Liang' : 'Pu'; const C = [];
+  const col = (n, f, noSum) => C.push([n, keys.map((k, i) => Math.round(+f(RES[k], S.months[k], P[i]) || 0)), noSum]);
+  col('總預算', (r, m) => m.budgetTotal); col('生活費預算', r => r.lifeBudget); col('生活費支出', r => r.lifeSpent);
+  for (const c of cats) { col(c + ' 預算', r => r.cat[c].budget); col(c + ' 支出', r => r.cat[c].spent); }
+  col('共同固定支出', r => r.fixedTotal); col('家庭基金提撥', (r, m) => m.hhAllot); col('家庭基金支出', r => r.hhSpent); col('家庭基金餘額', r => r.hhBal, true);
+  col('家庭總支出（含基金提撥）', r => r.hhTotal); col('盈餘', r => r.surplus); col('Pu 應付累計', r => r.puCum, true);
+  col(who + ' 收入', (r, m, x) => x.inc); col(who + ' 共同分擔', (r, m, x) => x.share); col(who + ' 自付（預算內）', (r, m, x) => x.self);
+  if (ME === 'L') col(who + ' 個人固定支出', (r, m, x) => x.pfix);
+  col(who + ' 折舊', (r, m, x) => x.dep); col(who + ' 基金與個人預算提撥', (r, m, x) => x.allot); col(who + ' 存錢', (r, m, x) => x.bal); col(who + ' 存錢年累計', (r, m, x) => x.ytd, true);
+  const out = [['月份', ...C.map(c => c[0])], ...keys.map((k, i) => [k, ...C.map(c => c[1][i])])];
+  if (keys.length > 1) out.push(['合計', ...C.map(c => c[2] ? '' : c[1].reduce((a, b) => a + b, 0))]);
+  return csvText(out);
+}
+function periodRows(keys) { const rows = fixedRows(keys); for (const k of keys) for (const t of (S.months[k]?.tx || [])) if (visibleTx(t)) rows.push({ ...t, mk: k }); return sortCsv(rows); }
+function exportModal(scope, yr) { // 月總覽、年度分析的「匯出 CSV」：選整個月或整年，明細或統計總表
+  const all = monthKeys(); if (!all.length) { toast('沒有可匯出的紀錄'); return; }
+  const years = [...new Set(all.map(k => k.slice(0, 4)))]; const st = { scope, kind: 'tx', mk: all.includes(S.cur) ? S.cur : all.at(-1), yr: yr || (years.includes(S.cur.slice(0, 4)) ? S.cur.slice(0, 4) : years.at(-1)) };
+  const two = 'grid-template-columns:repeat(2,minmax(0,1fr))';
+  modal('<div id="xBox"></div>', b => { const box = b.querySelector('#xBox'); const draw = () => {
+    const Y = st.scope === 'year'; const keys = Y ? yearKeys(st.yr) : [st.mk]; const n = periodRows(keys).length;
+    const btn = (k, val, t) => `<button data-x="${k}|${val}" aria-pressed="${st[k] === val}">${t}</button>`;
+    box.innerHTML = `<h2>匯出 CSV</h2><div style="display:grid;gap:12px">
+      <div class="seg" style="${two}" role="group" aria-label="期間">${btn('scope', 'month', '整個月')}${btn('scope', 'year', '整年')}</div>
+      <select class="inp" id="xPer" aria-label="${Y ? '年份' : '月份'}">${(Y ? years : all).slice().reverse().map(k => `<option value="${k}" ${k === (Y ? st.yr : st.mk) ? 'selected' : ''}>${Y ? k + '年' : mLabel(k)}</option>`).join('')}</select>
+      <div class="seg" style="${two}" role="group" aria-label="內容">${btn('kind', 'tx', '明細')}${btn('kind', 'sum', '統計總表')}</div>
+      <p class="note" style="margin:0">${st.kind === 'tx' ? `每筆一列，共 ${n} 筆，含每月固定支出。` : `每月一列，共 ${keys.length} 個月：預算、各分類支出、家庭基金、${ME === 'L' ? 'Liang' : 'Pu'} 的收入與存錢。`}</p>
+      <div class="toolbar" style="justify-content:flex-end;margin:0"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="xGo">匯出</button></div></div>`;
+    box.querySelectorAll('[data-x]').forEach(e => e.onclick = () => { const [k, val] = e.dataset.x.split('|'); st[k] = val; draw(); });
+    box.querySelector('#xPer').onchange = e => { st[Y ? 'yr' : 'mk'] = e.target.value; draw(); };
+    box.querySelector('#xGo').onclick = () => { if (st.kind === 'tx' && !n) { toast('沒有可匯出的紀錄'); return; } closeModal(); saveCsv(`家計簿-${Y ? st.yr : st.mk}-${st.kind === 'tx' ? '明細' : '統計總表'}.csv`, st.kind === 'tx' ? txCsv(periodRows(keys)) : sumCsv(keys)); };
+  }; draw(); });
+}
+const expBtn = '<div class="toolbar"><button class="btn ghost sm" id="expPer">匯出 CSV</button></div>';
 function viewLedger(v) {
   const L = S.ledger; const rows = ledgerRows(); const total = rows.reduce((s, t) => s + t.a, 0);
   const catOpts = t => catOptions(t.c, t.sc, catOpt(t));
   const payOpts = p => payers().map(([k]) => `<option value="${k}" ${k === p ? 'selected' : ''}>${esc(payerName(k))}</option>`).join('');
   const th = (k, t, r) => `<th class="${r ? 'r' : ''}"><button class="icon" style="width:auto;padding:0 4px;color:inherit" data-sort="${k}">${t}${L.sort === k ? (L.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
-  v.innerHTML = `<h1>${L.scope === 'year' ? '全年' : mLabel(S.cur)}明細</h1>
+  v.innerHTML = `<h1>${L.scope === 'year' ? S.cur.slice(0, 4) + '年全年' : mLabel(S.cur)}明細</h1>
    <p class="lede">${rows.length} 筆 · 合計 <span class="num">${yen(total)}</span>${isPhone() ? ' · 點一筆可編輯' : ' · 直接點儲存格修改，改日期到別的月份會自動搬移'}</p>
    <div class="toolbar">
      <div class="chips"><button class="chip" data-scope="month" aria-pressed="${L.scope === 'month'}">本月</button><button class="chip" data-scope="year" aria-pressed="${L.scope === 'year'}">全年</button></div>
@@ -1878,7 +1918,9 @@ function editTxModal(mk, id) {
 
 // ================= analysis =================
 function viewAnalysis(v) {
-  const keys = monthKeys(); const labels = keys.map(mShort); const cats = settings().lifeCats;
+  const years = [...new Set(monthKeys().map(k => k.slice(0, 4)))];
+  if (!years.includes(S.aYear)) S.aYear = years.includes(S.cur?.slice(0, 4)) ? S.cur.slice(0, 4) : years.at(-1);
+  const yr = S.aYear; const keys = yearKeys(yr); const labels = keys.map(mShort); const cats = settings().lifeCats;
   const R = keys.map(k => RES[k]);
   const stackSeries = [...cats.map(c => ({ name: c, color: catColor(c), values: R.map(r => r.cat[c].spent) })), { name: '家庭基金', color: catColor('預算外'), values: R.map(r => r.hhSpent) }, { name: '固定支出', color: catColor('固定支出'), values: R.map(r => r.fixedTotal) }];
   const yearTotal = R.reduce((s, r) => s + r.lifeSpent + r.hhSpent + r.fixedTotal, 0);
@@ -1898,8 +1940,10 @@ function viewAnalysis(v) {
   for (const k of keys) for (const t of S.months[k].tx) if (t.c === '飲食' && isShared(t)) { const d = ENGINE.pdate(t.d); wd[d.getDay()] += t.a; days.add(t.d); }
   days.forEach(d => wdN[ENGINE.pdate(d).getDay()]++);
   const best = R.reduce((b, r) => (!b || r.balance > b.balance ? r : b), null);
-  v.innerHTML = `<h1>${keys[0]?.slice(0, 4) || ''} 年度：家庭支出 ${yen(yearTotal)}，月平均 ${yen(avg)}</h1>
+  v.innerHTML = `<h1>${yr} 年度：家庭支出 ${yen(yearTotal)}，月平均 ${yen(avg)}</h1>
    <p class="lede">飲食全年 ${yen(foodY)}（佔生活費 ${Math.round(foodY / Math.max(1, R.reduce((s, r) => s + r.lifeSpent, 0)) * 100)}%） · 年度存錢累計：Liang ${yen(R.at(-1)?.ytd)}、Pu ${yen(R.at(-1)?.ytdP)}</p>
+   ${years.length > 1 ? `<div class="chips" style="margin-bottom:12px">${years.map(y => `<button class="chip" data-ay="${y}" aria-pressed="${y === yr}">${y}</button>`).join('')}</div>` : ''}
+   ${expBtn}
    <section class="card"><h2>每月家庭支出結構</h2><div class="fig" id="stackFig"><svg></svg></div>${legend([...stackSeries.map(s => [s.name, s.color]), ['總預算', 'var(--ink)']])}</section>
    <div class="grid g2" style="margin-top:24px;align-items:start">
     <section class="card"><h2>花最多的店家</h2>${topShop.length ? `<table class="stack"><thead><tr><th>店家</th><th>主要分類</th><th class="r">次數</th><th class="r">合計</th></tr></thead><tbody>${topShop.map(x => `<tr><td>${esc(x.n)}</td><td><span class="sw" style="background:${catColor(x.cat)}"></span>${esc(x.cat)}</td><td class="r num">${x.c}</td><td class="r num">${yen(x.a)}</td></tr>`).join('')}</tbody></table>` : '<p class="mute">還沒有填店家的紀錄</p>'}</section>
@@ -1913,6 +1957,8 @@ function viewAnalysis(v) {
    </tbody></table></div><p class="note">分類欄紅字＝該月含赤字結轉後超出預算。</p></section>`;
   stackBars($('#stackFig'), labels, stackSeries, { values: keys.map(k => +S.months[k].budgetTotal || 0), color: 'var(--ink)' });
   if (ME === 'P') { const t = $('#ytab'); hideCols(t, [t.rows[0].cells.length - 1]); }
+  v.querySelectorAll('[data-ay]').forEach(b => b.onclick = () => { S.aYear = b.dataset.ay; render(); });
+  $('#expPer').onclick = () => exportModal('year', yr);
   $('#copyYear').onclick = () => { const t = $('#ytab'); const tsv = [...t.rows].map(r => [...r.cells].map(c => c.textContent.replace(/[¥,]/g, '').replace('−', '-')).join('\t')).join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製'), () => toast('無法複製')); };
 }
 
@@ -2386,7 +2432,7 @@ function viewSettings(v) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v49';
+const APP_VERSION = 'kk-v51';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
