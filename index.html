@@ -2391,6 +2391,7 @@ function bindCatEditor(v, st) {
 }
 // ================= settings =================
 function viewSettings(v) {
+  RST_FROM = rstTarget();
   const st = S.meta.settings || (S.meta.settings = clone(DEFAULT_SETTINGS)); const o = st.opening;
   const f = (k, l) => `<label class="field">${esc(l)}<input class="inp num" data-op="${k}" inputmode="decimal" value="${esc(o[k] ?? 0)}"></label>`;
   const n = pendingCount();
@@ -2407,7 +2408,7 @@ function viewSettings(v) {
     <label class="field">記帳時可選的幣別（ISO 代碼，逗號分隔）<input class="inp" id="stCur" value="${esc(curList().join(', '))}"></label>
     ${fxTableHTML()}
     <p class="note">外幣紀錄會換算成日圓計入預算與分攤，同時保留原幣金額與當時的匯率。匯率依「消費日期」：每個日期第一次用到外幣時查一次那天的匯率（今天用 open.er-api.com；過去日期用 currency-api 的歷史匯率），之後同一天的外幣都沿用同一份，並同步給另一台裝置。查不到時（例如離線）先用最接近的日期的匯率並標為「暫定」，查到那天的匯率後自動更新。</p></section>
-   <section class="card" style="margin-top:20px"><h2>年度重置（${RST_FROM.slice(0, 4)}）</h2><p class="note" style="margin-top:0">清掉 ${+RST_FROM.slice(0, 4) - 1} 年底以前的資料，從 ${mLabel(RST_FROM)}重新開始。存款現金流完整保留，專案與報帳可勾選要留下的專案。${st.resetAt ? `上次重置：${esc(st.resetAt)}。` : `現在可以先預覽，${RST_FROM.replace('-', '/')}/01 起才能執行。`}</p><button class="btn" id="yrReset">預覽與執行…</button></section>
+   <section class="card" style="margin-top:20px"><h2>年度重置（${RST_FROM.slice(0, 4)}）</h2><p class="note" style="margin-top:0">清掉 ${+RST_FROM.slice(0, 4) - 1} 年底以前的資料，從 ${mLabel(RST_FROM)}重新開始。存款現金流完整保留，專案與報帳可勾選要留下的專案。${st.resetAt ? `上次重置：${esc(st.resetAt)}。` : ''}${mkOf(todayStr()) < RST_FROM ? `現在可以先預覽，${RST_FROM.replace('-', '/')}/01 起才能執行。` : ''}不重置也可以，資料會一直累積。</p><button class="btn" id="yrReset">預覽與執行…</button></section>
    <section class="card" style="margin-top:20px"><h2>資料</h2><div class="toolbar"><button class="btn" id="expAllCsv">匯出全部明細 CSV</button><button class="btn ghost" id="exp">匯出 JSON</button><button class="btn ghost" id="impJ">匯入 JSON（覆蓋）</button><button class="btn ghost" id="resetDev" style="color:var(--red)">清除這台裝置的資料</button></div>
    <p class="note">目前 ${monthKeys().length} 個月、${monthKeys().reduce((s, k) => s + S.months[k].tx.length, 0)} 筆明細。Google Drive 的「Kakeibo」資料夾每天會自動備份一份。</p>
    <p class="note">App 版本 ${APP_VERSION} · 裝置儲存：${STORE.ok ? '可保存' : '<span class="neg">無法保存</span>'} · 開啟方式：${STORE.file ? '<span class="neg">本機檔案</span>' : esc(location.host)}${STORE.standalone ? '（主畫面 / Dock App）' : '（瀏覽器分頁）'} · 離線快取：${'serviceWorker' in navigator && navigator.serviceWorker.controller ? '已啟用' : '尚未啟用'}</p></section>`;
@@ -2436,7 +2437,11 @@ function viewSettings(v) {
 
 // ================= 年度重置 =================
 // 刪除 RST_FROM 以前的月份；保留的專案留在原月份（日期、付款人、銷賬連結不變），該月標 rst，不影響預算、基金與存錢
-const RST_FROM = '2027-01', RST_KEEP = /海外.*派遣|派遣.*海外|生理[學学]/;
+// 每年可用：12 月起準備明年，其他月份處理今年；今年已重置過就換下一年
+let RST_FROM = '2027-01';
+const rstTarget = () => { const [y, m] = todayStr().split('-').map(Number); let t = m === 12 ? y + 1 : y; if (settings().resetFrom >= `${t}-01`) t = +settings().resetFrom.slice(0, 4) + 1; return `${Math.max(t, 2027)}-01`; };
+// 預設保留：2027 年只留海外派遣與生理學會；之後的年份留未結案的專案
+const rstKeep = p => RST_FROM === '2027-01' ? /海外.*派遣|派遣.*海外|生理[學学]/.test(p.name) : !p.closed;
 const fullJson = () => JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, cashP: S.meta.cashP, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj });
 const syncIdle = async () => { for (let i = 0; i < 80 && syncing; i++) await new Promise(r => setTimeout(r, 500)); };
 async function syncAll() { // 回傳問題說明；空字串＝兩邊一致
@@ -2459,16 +2464,17 @@ function resetData(keep, opt) { // keep：要保留的專案 id；opt：budget�
   // Pu 應付累計要從 0（或原餘額）開始：先抵掉保留的報帳在年底前已算進去的分攤，之後入帳才會正確平分
   const joint = new Set(proj.list.filter(p => p.type === 'r' && p.joint).map(p => p.id));
   const om = Object.fromEntries(Object.entries(months).filter(([k]) => k < RST_FROM)); const pre = Object.values(ENGINE.compute(om, st, assets, new Date(), joint)).at(-1);
-  st.opening.pu = Math.round(((b.puCum || 0) - (pre ? pre.puCum : 0)) * 100) / 100; st.resetAt = todayStr();
+  st.opening.pu = Math.round(((b.puCum || 0) - (pre ? pre.puCum : 0)) * 100) / 100; st.resetAt = todayStr(); st.resetFrom = RST_FROM;
   return { months, proj, reimb, assets, settings: st, gone: old.filter(k => !months[k]) };
 }
 async function resetModal() {
-  toast('正在同步最新資料…'); let why = await syncAll();
+  RST_FROM = rstTarget();
+  toast('正在同步最新資料…'); let why = await syncAll(); RST_FROM = rstTarget();
   const old = monthKeys().filter(k => k < RST_FROM); const y = +RST_FROM.slice(0, 4) - 1; const snap = () => fullJson(); let base = snap(), saved = false;
   const all = old.flatMap(k => S.months[k].tx || []); const last = RES[old.at(-1)] || {};
   const every = monthKeys().flatMap(k => (S.months[k].tx || []).map(t => ({ t, k })));
   const info = f => { const x = every.filter(o => f(o.t)); return { n: x.length, nw: x.filter(o => o.k >= RST_FROM).length, open: x.filter(o => o.t.c === '報帳').reduce((s, o) => s + o.t.a, 0) }; };
-  const ps = projList().map(p => ({ p, on: RST_KEEP.test(p.name), ...info(t => t.pj === p.id) })).sort((a, b) => b.on - a.on);
+  const ps = projList().map(p => ({ p, on: rstKeep(p), ...info(t => t.pj === p.id) })).sort((a, b) => b.on - a.on);
   const un = info(t => t.c === '報帳' && !projOf(t.pj)); const A = S.meta.assets || {}; const early = mkOf(todayStr()) < RST_FROM;
   const chk = (id, on, t, d) => `<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)"><input type="checkbox" ${id} ${on ? 'checked' : ''} style="margin-top:3px;flex:none;width:18px;height:18px"><span>${t}<br><span class="note">${d}</span></span></label>`;
   modal(`<h2>年度重置：從 ${mLabel(RST_FROM)}重新開始</h2>
@@ -2509,7 +2515,7 @@ function applyReset(keep, opt) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v52';
+const APP_VERSION = 'kk-v53';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
