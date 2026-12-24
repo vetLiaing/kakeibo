@@ -393,7 +393,7 @@ const NM = { L: 'Liang', P: 'Pu', S: 'Liang', Q: 'Pu' };
 const txPayer = t => t.c === '還款' ? `${NM[t.p]} 還 ${t.p === 'P' ? 'Liang' : 'Pu'}` : t.by ? `${NM[t.by]} 幫 ${NM[t.p]} 付` : payerName(t.p);
 const isSpecialPay = t => t.c === '還款' || !!t.by || !!t.st || !!t.wo;
 const isShared = t => t.p === 'L' || t.p === 'P';
-const LIANG_ONLY = new Set(['cash']);
+const LIANG_ONLY = new Set([]); // 存款現金流改成兩人各自一份
 function hideCols(table, idxs) { if (!table) return; for (const row of table.rows) idxs.slice().sort((x, y) => y - x).forEach(i => row.cells[i] && row.cells[i].remove()); }
 
 // ================= state =================
@@ -563,7 +563,7 @@ function mergeDoc(p, local, server) {
     }
     return { ...server, ...local, days };
   }
-  if (p === 'meta/cash') { const map = new Map(); for (const s of server.snaps || []) map.set(s.d, s); for (const s of local.snaps || []) map.set(s.d, s); return { ...server, ...local, snaps: [...map.values()].sort((a, b) => a.d < b.d ? -1 : 1) }; }
+  if (p === 'meta/cash' || p === 'meta/cashP') { const map = new Map(); for (const s of server.snaps || []) map.set(s.d, s); for (const s of local.snaps || []) map.set(s.d, s); return { ...server, ...local, snaps: [...map.values()].sort((a, b) => a.d < b.d ? -1 : 1) }; }
   return local;
 }
 async function api(body) {
@@ -775,6 +775,7 @@ const VIEWS = [
   { id: 'overview', t: '月總覽', i: 'M4 19V9m6 10V5m6 14v-7m4 7H2' },
   { id: 'ledger', t: '明細', i: 'M4 6h16M4 12h16M4 18h10' },
   { id: 'analysis', t: '年度分析', i: 'M3 17l6-6 4 4 8-8M15 7h6v6' },
+  { id: 'personal', t: '個人收支', i: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0' },
   { id: 'proj', t: '專案與報帳', i: 'M3 6h6l2 2h10v11H3z' },
   { id: 'month', t: '預算與固定支出', i: 'M4 4h16v16H4zM4 9h16M9 4v16' },
   { id: 'funds', t: '基金與報帳', i: 'M4 7h16v12H4zM8 7V5h8v2' },
@@ -892,7 +893,7 @@ function render() {
   if (!S.loaded) { v.innerHTML = '<p class="mute">載入中…</p>'; return; }
   if (!monthKeys().length && S.view !== 'settings') { v.innerHTML = storageBanner() + importView(); bindImport(); return; }
   const banner = storageBanner();
-  const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, proj: viewProj, month: viewMonth, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
+  const fn = { add: viewAdd, overview: viewOverview, ledger: viewLedger, analysis: viewAnalysis, personal: viewPersonal, proj: viewProj, month: viewMonth, funds: viewFunds, assets: viewAssets, cash: viewCash, settings: viewSettings, more: viewMore }[S.view];
   v.innerHTML = ''; fn(v); if (banner) v.insertAdjacentHTML('afterbegin', banner);
 }
 let softT;
@@ -921,7 +922,7 @@ function applyImport(d) {
   if (!d || !d.months) throw new Error('JSON 裡沒有 months');
   for (const k of monthKeys()) if (!d.months[k]) removeMonthDoc(k);
   S.months = {}; for (const [k, m] of Object.entries(d.months)) { S.months[k] = { ...m, del: m.del || [] }; persist('m', k); }
-  for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx', 'proj']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
+  for (const k of ['settings', 'cash', 'cashP', 'assets', 'reimb', 'fx', 'proj']) if (d[k]) { S.meta[k] = d[k]; persist('x', k); }
   recompute(); S.cur = mkOf(todayStr()) in S.months ? mkOf(todayStr()) : monthKeys().slice(-1)[0];
   toast(`已匯入 ${monthKeys().length} 個月`); render(); syncNow();
 }
@@ -1488,6 +1489,74 @@ function subRows(c, x, cap) { // 月總覽：主分類下面列出各子分類�
   return ks.map(k => { const a = (x.subs || {})[k] || 0; const base = cap > 0 ? cap : Math.max(x.spent, 1);
     return `<div class="row sub"><span>${esc(k || '未分')}</span><div><div class="track"><div class="fill" style="width:${Math.min(100, Math.max(0, a) / base * 100)}%;background:${catColor(c)};opacity:.55"></div></div><div class="meta">${x.spent ? `佔${esc(c)}花費 ${Math.round(a / x.spent * 100)}%` : '—'}</div></div><span class="num" style="text-align:right">${yen(a)}</span></div>`; }).join('');
 }
+// ---- 月總覽：直接調整生活費預算，並依目前花費給建議 ----
+// 預估月底 ＝ 目前花費 ＋ 近 3 個月平均 × 本月剩餘天數比例（沒有前幾個月資料時，以目前每日平均推算）
+// 建議 ＝ 把預估有結餘的分類與尚未分配的可支配預算，移給預估會超支的分類；總額不變，取整到千位
+function budgetAdvice(mk) {
+  const m = S.months[mk], r = RES[mk]; const cats = settings().lifeCats; const tm = mkOf(todayStr());
+  const hist = monthKeys().filter(k => k < mk && RES[k]).slice(-3);
+  const elapsed = mk < tm ? 1 : mk > tm ? 0 : Math.min(1, r.days / r.dim);
+  const cat = {};
+  for (const c of cats) {
+    const x = r.cat[c]; const avg = hist.length ? hist.reduce((s, k) => s + (RES[k].cat[c]?.spent || 0), 0) / hist.length : null;
+    const proj = elapsed >= 1 ? x.spent : avg != null ? x.spent + avg * (1 - elapsed) : elapsed > 0 ? x.spent / elapsed : x.spent;
+    cat[c] = { avg, proj, target: Math.max(0, proj - x.deficit), budget: x.budget, sug: x.budget }; // target：讓預估月底剩餘 ≥ 0 所需的預算（含赤字結轉）
+  }
+  const fixed = (m.fixed || []).reduce((s, f) => s + (+f.a || 0), 0);
+  const lifeT = m.lifeTotal != null ? +m.lifeTotal || 0 : (+m.budgetTotal || 0) - (+m.hhAllot || 0);
+  const room = lifeT - fixed; const sumB = cats.reduce((s, c) => s + cat[c].budget, 0); const U = Math.max(0, room - sumB);
+  const need = {}, slack = {}; let N = 0, SL = 0;
+  for (const c of cats) { const d = cat[c].target - cat[c].budget; if (d > 0.5) { need[c] = d; N += d; } else if (d < -0.5) { slack[c] = -d; SL += -d; } }
+  const take = Math.min(N, U + SL), fromU = Math.min(U, take), fromS = take - fromU;
+  const donors = cats.filter(c => slack[c] && fromS > 0);
+  if (N > 0) {
+    for (const c of cats) { const x = cat[c]; if (need[c]) x.sug = Math.ceil((x.budget + need[c] * take / N) / 1000) * 1000; else if (slack[c] && SL && fromS > 0) x.sug = Math.floor((x.budget - slack[c] * fromS / SL) / 1000) * 1000; }
+    const goal = sumB + fromU; const diff = goal - cats.reduce((s, c) => s + cat[c].sug, 0); // 取整後的差額由結餘最多的分類吸收
+    if (Math.abs(diff) > 0.5) { const pool = donors.length ? donors : cats.filter(c => need[c]); const big = pool.reduce((b, c) => cat[c].sug > cat[b].sug ? c : b, pool[0]); cat[big].sug += diff; }
+  }
+  return { cat, n: hist.length, showProj: elapsed > 0 && elapsed < 1, N, take, fromU, fromS, short: N - take, room, overCats: cats.filter(c => need[c]), donors };
+}
+function budgetCardHTML(mk, m, r) {
+  const cats = settings().lifeCats; const A = budgetAdvice(mk); const ed = S.ovEdit === mk; const D = S.ovDraft || {};
+  const rows = cats.map(c => {
+    const x = r.cat[c], a = A.cat[c]; const cap = x.budget + Math.min(0, x.deficit); const pct = cap > 0 ? Math.min(100, x.spent / cap * 100) : (x.spent > 0 ? 100 : 0); const over = x.remain < 0;
+    const projTxt = A.showProj ? ` · 預估月底 <span class="${a.proj > x.budget + x.deficit + 0.5 ? 'neg' : ''}">${yen(a.proj)}</span>` : '';
+    const meta = ed
+      ? `已花 ${yen(x.spent)}${x.deficit ? ` · 赤字結轉 ${yen(x.deficit)}` : ''}${projTxt}${a.avg != null ? ` · 近${A.n}月平均 ${yen(a.avg)}` : ''}${Math.abs(a.sug - x.budget) > 0.5 ? ` · <b>建議 ${yen(a.sug)}</b>` : ''}`
+      : `${yen(x.spent)} / ${yen(x.budget)}${x.deficit ? ` · 赤字結轉 ${yen(x.deficit)}` : ''}${projTxt}`;
+    const right = ed
+      ? `<input class="inp num" data-ovcat="${esc(c)}" inputmode="decimal" aria-label="${esc(c)} 預算" value="${esc(D[c] ?? x.budget)}" style="min-height:34px;padding:4px 8px">`
+      : `<span class="num r ${cls(x.remain)}" style="text-align:right">${yen(x.remain)}</span>`;
+    return `<div class="row"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</span><div><div class="track"><div class="fill" style="width:${pct}%;background:${catColor(c)}"></div>${over ? `<div class="over" style="width:${Math.min(40, cap > 0 ? -x.remain / cap * 100 : 30)}%"></div>` : ''}</div><div class="meta">${meta}</div></div>${right}</div>${ed ? '' : subRows(c, x, cap)}`;
+  }).join('');
+  const names = l => l.map(esc).join('、');
+  const advice = !A.N ? (A.showProj ? '照目前速度，各分類都不會超出預算。' : '各分類都沒有超出預算。')
+    : A.short > 0.5 ? `${names(A.overCats)} 預估超出 ${yen(A.N)}；其他分類的結餘與未分配的預算只補得了 ${yen(A.take)}，還差 <span class="neg">${yen(A.short)}</span>，需要提高可支配預算或減少支出。`
+    : `${names(A.overCats)} 預估超出 ${yen(A.N)}：建議${A.fromU > 0.5 ? `從尚未分配的預算移 ${yen(A.fromU)}` : ''}${A.fromU > 0.5 && A.fromS > 0.5 ? '、' : ''}${A.fromS > 0.5 ? `從預估有結餘的 ${names(A.donors)} 移 ${yen(A.fromS)}` : ''}過去。`;
+  const defs = `<p class="note">${A.showProj ? '預估月底＝目前花費＋近 3 個月平均×本月剩餘天數比例（沒有前幾個月資料時，以目前每日平均推算）。' : ''}${ed ? '建議＝把預估有結餘的分類和尚未分配的可支配預算，移給預估會超支的分類，總額不變、取整到千位。' : ''}</p>`;
+  return `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">生活費預算</h2>${ed ? '' : `<button class="btn ghost sm" id="ovEdit">調整預算</button>`}</div>
+    <div class="bars">${rows}</div>
+    ${ed ? `<p class="note" id="ovSum" style="margin-top:8px"></p><p class="note">${advice}</p>
+      <div class="toolbar" style="margin-top:10px">${A.N ? `<button class="btn ghost sm" id="ovSug">套用建議</button>` : ''}<button class="btn ghost sm" data-go="month">改可支配預算…</button><span style="flex:1"></span><button class="btn ghost sm" id="ovCancel">取消</button><button class="btn pri sm" id="ovSave">儲存預算</button></div>`
+      : (A.showProj && A.N ? `<p class="note" style="margin-top:8px">照目前速度，${names(A.overCats)} 會超支；按「調整預算」看建議怎麼移。</p>` : '')}
+    ${A.showProj || ed ? defs : ''}</section>`;
+}
+function bindBudgetCard(v, mk, m, r) {
+  const b = v.querySelector('#ovEdit'); if (b) b.onclick = () => { S.ovEdit = mk; S.ovDraft = {}; render(); };
+  if (S.ovEdit !== mk) return;
+  const A = budgetAdvice(mk); const ins = [...v.querySelectorAll('[data-ovcat]')];
+  const upd = () => { const tot = ins.reduce((s, el) => s + evalExpr(el.value), 0); const left = A.room - tot;
+    $('#ovSum').innerHTML = `細項合計 <b class="num">${yen(tot)}</b> ／ 可支配預算 ${yen(A.room)} · ${left >= -0.5 ? `還可分配 <b class="num">${yen(left)}</b>` : `<span class="neg">超過 ${yen(-left)}</span>`}`; };
+  ins.forEach(el => el.oninput = () => { S.ovDraft[el.dataset.ovcat] = el.value; upd(); });
+  upd();
+  const sg = v.querySelector('#ovSug'); if (sg) sg.onclick = () => { ins.forEach(el => { const c = el.dataset.ovcat; el.value = Math.round(A.cat[c].sug); S.ovDraft[c] = el.value; }); upd(); };
+  $('#ovCancel').onclick = () => { S.ovEdit = null; S.ovDraft = {}; render(); };
+  $('#ovSave').onclick = () => {
+    const cs = {}; ins.forEach(el => cs[el.dataset.ovcat] = evalExpr(el.value));
+    const why = budgetBlock(m, r, { cats: cs }); if (why) { toast('不能這樣設：' + why); return; }
+    m.cats = { ...(m.cats || {}), ...cs }; S.ovEdit = null; S.ovDraft = {}; touchMonth(mk); toast('已更新預算'); render();
+  };
+}
 function viewOverview(v) {
   const mk = S.cur; const m = S.months[mk]; const r = RES[mk];
   if (!m || !r) { v.innerHTML = `<h1>${mLabel(mk)}</h1><p class="lede">這個月還沒有資料。</p><button class="btn pri" id="mkMonth">建立 ${mLabel(mk)}（沿用上月預算與固定支出）</button>`; $('#mkMonth').onclick = () => { ensureMonth(mk); touchMonth(mk); render(); }; return; }
@@ -1511,10 +1580,7 @@ function viewOverview(v) {
     ${ME === 'L' ? kpi('個人本月收支平衡', yen(r.balance), `年累計 ${yen(r.ytd)}`, r.balance) : kpi('個人本月收支平衡', yen(r.balanceP), `年累計 ${yen(r.ytdP)}`, r.balanceP)}
    </div>
    <div class="grid g2" style="align-items:start">
-    <section class="card"><h2>生活費預算</h2>
-      <div class="bars">${cats.map(c => { const x = r.cat[c]; const cap = x.budget + Math.min(0, x.deficit); const pct = cap > 0 ? Math.min(100, x.spent / cap * 100) : (x.spent > 0 ? 100 : 0); const over = x.remain < 0;
-        return `<div class="row"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</span><div><div class="track"><div class="fill" style="width:${pct}%;background:${catColor(c)}"></div>${over ? `<div class="over" style="width:${Math.min(40, cap > 0 ? -x.remain / cap * 100 : 30)}%"></div>` : ''}</div><div class="meta">${yen(x.spent)} / ${yen(x.budget)}${x.deficit ? ` · 赤字結轉 ${yen(x.deficit)}` : ''}</div></div><span class="num r ${cls(x.remain)}" style="text-align:right">${yen(x.remain)}</span></div>${subRows(c, x, cap)}`; }).join('')}</div>
-    </section>
+    ${budgetCardHTML(mk, m, r)}
     <section class="card"><h2>本月累計 vs 預算步調</h2>
       <div class="fig sm" id="paceFig"><svg></svg></div>
       ${legend([['生活費累計', 'var(--red)'], ['預算步調（含赤字結轉）', 'var(--slate)']])}
@@ -1531,16 +1597,17 @@ function viewOverview(v) {
       <tr><td>本月還款 / 代墊</td><td class="r num">${yen(-((m.repay || 0) + r.repayTx))} / ${yen(r.advSum + r.advTx, true)}</td></tr>
       <tr class="tot"><td>Pu 應付累計</td><td class="r num">${yen(r.puCum)}</td></tr></tbody></table>
       <p class="note">分攤比例 Liang ${(r.sL * 100).toFixed(1)}% · Pu ${(r.sP * 100).toFixed(1)}%（依收入）</p></section>
-    ${ME === 'L' ? `<section class="card"><h2>個人收支</h2><table><tbody>
+    ${ME === 'L' ? `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">個人收支</h2><button class="btn ghost sm" data-go="personal">月度／年度分析 →</button></div><table><tbody>
       <tr><td>收入</td><td class="r num">${yen(m.incL)}</td></tr><tr><td>共同生活費分擔</td><td class="r num">${yen(-r.sharedCost)}</td></tr>
       <tr><td>自付（預算內）</td><td class="r num">${yen(-r.selfPaid)}</td></tr><tr><td>個人固定支出</td><td class="r num">${yen(-r.pFixed)}</td></tr>
       <tr><td>折舊</td><td class="r num">${yen(-(r.depPS + r.depHH * r.sL))}</td></tr><tr><td>預算外提撥（家庭份＋個人）</td><td class="r num">${yen(-(r.hhAllotShare + (m.psAllot || 0)))}</td></tr>
-      <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td></tr></tbody></table></section>` : `<section class="card"><h2>個人收支</h2><table><tbody>
+      <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td></tr></tbody></table></section>` : `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">個人收支</h2><button class="btn ghost sm" data-go="personal">月度／年度分析 →</button></div><table><tbody>
       <tr><td>收入</td><td class="r num">${yen(m.incP)}</td></tr><tr><td>共同生活費分擔</td><td class="r num">${yen(-r.sharedCostP)}</td></tr>
       <tr><td>自付（預算內）</td><td class="r num">${yen(-r.puSelf)}</td></tr>${Object.entries(r.puSelfByCat).map(([c, x]) => `<tr><td class="mute" style="padding-left:20px"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</td><td class="r num mute">${yen(x)}</td></tr>`).join('')}
       <tr><td>折舊（個人＋家庭份）</td><td class="r num">${yen(-(r.depPu + r.depHH * r.sP))}</td></tr><tr><td>預算外提撥（家庭份＋個人）</td><td class="r num">${yen(-(r.hhAllotShareP + (m.psAllotP || 0)))}</td></tr>
       <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balanceP)}">${yen(r.balanceP)}</td></tr></tbody></table><p class="note">「自付」的紀錄只出現在 Pu 的裝置上；預算外與報帳另外累計在基金。</p></section>`}
    </div>`;
+  bindBudgetCard(v, mk, m, r);
   lineChart($('#paceFig'), cum.map((_, i) => String(i + 1)), [{ name: '預算步調', values: pace, color: 'var(--slate)', dash: true, w: 1.6 }, { name: '累計', values: cumShown, color: 'var(--red)', end: true }]);
 }
 const kpi = (l, v, s, sign) => `<div class="kpi card"><div class="l">${esc(l)}</div><div class="v ${sign != null && sign < 0 ? 'neg' : ''}">${v}</div><div class="s">${s}</div></div>`;
@@ -1775,6 +1842,92 @@ function viewAnalysis(v) {
   $('#copyYear').onclick = () => { const t = $('#ytab'); const tsv = [...t.rows].map(r => [...r.cells].map(c => c.textContent.replace(/[¥,]/g, '').replace('−', '-')).join('\t')).join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製'), () => toast('無法複製')); };
 }
 
+// ================= 個人收支分析（月度／年度） =================
+// 每月存錢 ＝ 收入 − 共同分擔 − 自付（預算內）− 個人固定支出 − 折舊 − 預算外提撥；和月總覽「個人收支」同一套算法
+function personalRows(keys) {
+  const L = ME === 'L';
+  return keys.map(k => {
+    const r = RES[k], m = S.months[k];
+    const inc = +(L ? m.incL : m.incP) || 0, share = L ? r.sharedCost : r.sharedCostP, self = L ? r.selfPaid : r.puSelf, pfix = L ? r.pFixed : 0;
+    const dep = L ? r.depPS + r.depHH * r.sL : r.depPu + r.depHH * r.sP;
+    const allot = (L ? r.hhAllotShare : r.hhAllotShareP) + (+(L ? m.psAllot : m.psAllotP) || 0);
+    const bal = L ? r.balance : r.balanceP;
+    return { mk: k, inc, share, self, pfix, dep, allot, bal, ytd: L ? r.ytd : r.ytdP, cashBal: inc - share - self - pfix,
+      psAllot: +(L ? m.psAllot : m.psAllotP) || 0, psSpent: L ? r.psSpent : r.qpsSpent, psBal: L ? r.psBal : r.qpsBal };
+  });
+}
+function cashByMonth(keys) { // 存款現金流快照：各月月底存款（結轉）與當月增減；當月沒有快照就不算增減
+  const C = S.meta[cashKey()]; if (!C || !(C.snaps || []).length || !keys.length) return null;
+  const snaps = [...C.snaps].sort((a, b) => a.d < b.d ? -1 : 1); const ex = C.exclude || [];
+  const accs = (C.accounts || []).filter(a => !ex.includes(a));
+  const lastB = {}; let i = 0, seen = false; const end = {}, has = {};
+  for (const k of [prevMk(keys[0]), ...keys]) {
+    let inMonth = false; while (i < snaps.length && snaps[i].d <= k + '-31') { Object.assign(lastB, snaps[i].b || {}); if (snaps[i].d >= k + '-01') inMonth = true; i++; seen = true; }
+    end[k] = seen ? accs.reduce((t, a) => t + (+lastB[a] || 0), 0) : null; has[k] = inMonth;
+  }
+  const base = end[prevMk(keys[0])];
+  return keys.map(k => ({ end: end[k], delta: has[k] && end[prevMk(k)] != null ? end[k] - end[prevMk(k)] : null, ytd: has[k] && base != null ? end[k] - base : null }));
+}
+function viewPersonal(v) {
+  const tm = mkOf(todayStr()); const all = monthKeys().filter(k => k <= tm);
+  const years = [...new Set(all.map(k => k.slice(0, 4)))];
+  if (!years.length) { v.innerHTML = '<h1>個人收支</h1><p class="lede">還沒有資料。</p>'; return; }
+  if (!years.includes(S.pYear)) S.pYear = years.includes(S.cur?.slice(0, 4)) ? S.cur.slice(0, 4) : years.at(-1);
+  const yr = S.pYear; const keys = all.filter(k => k.startsWith(yr)); const P = personalRows(keys); const L = ME === 'L'; const who = L ? 'Liang' : 'Pu';
+  const sumF = f => P.reduce((s, x) => s + x[f], 0); const n = Math.max(1, P.length);
+  const T = { inc: sumF('inc'), share: sumF('share'), self: sumF('self'), pfix: sumF('pfix'), dep: sumF('dep'), allot: sumF('allot'), bal: sumF('bal'), cashBal: sumF('cashBal'), psAllot: sumF('psAllot'), psSpent: sumF('psSpent') };
+  const out = T.inc - T.bal; const rate = x => x.inc ? `${Math.round(x.bal / x.inc * 100)}%` : '—';
+  const cur = P.find(x => x.mk === S.cur) || P.at(-1);
+  const comps = [['共同分擔', 'share', 'var(--c2)'], ['自付（預算內）', 'self', 'var(--c1)'], ...(L ? [['個人固定支出', 'pfix', 'var(--c4)']] : []), ['折舊', 'dep', 'var(--c5)'], ['預算外提撥', 'allot', 'var(--c3)']];
+  // 自付依分類
+  const pk = L ? 'S' : 'Q'; const byCat = {};
+  for (const k of keys) for (const t of S.months[k].tx || []) if (t.p === pk && !['預算外', '報帳', '還款'].includes(t.c)) byCat[t.c] = (byCat[t.c] || 0) + t.a;
+  const catList = Object.entries(byCat).sort((a, b) => b[1] - a[1]); const cmx = Math.max(1, ...catList.map(x => x[1]));
+  const CB = cashByMonth(keys); const cbOn = CB && CB.some(x => x.delta != null);
+  const cbLast = cbOn ? [...CB].reverse().find(x => x.ytd != null) : null;
+  const row = (l, a, strong) => `<tr${strong ? ' class="tot"' : ''}><td>${l}</td><td class="r num ${cls(a)}">${yen(a)}</td><td class="r num mute">${T.inc ? Math.round(Math.abs(a) / T.inc * 100) + '%' : ''}</td></tr>`;
+  v.innerHTML = `
+   ${years.length > 1 ? `<div class="chips" style="margin-bottom:12px">${years.map(y => `<button class="chip" data-py="${y}" aria-pressed="${y === yr}">${y}</button>`).join('')}</div>` : ''}
+   <h1>${yr} 年 ${who} 存了 ${yen(T.bal)}，儲蓄率 ${rate(T)}</h1>
+   <p class="lede">儲蓄率＝存錢 ÷ 收入。${P.length} 個月收入 ${yen(T.inc)}，個人負擔的支出與提撥 ${yen(out)}${P.length < 12 ? `（到 ${mShort(keys.at(-1))} 為止）` : ''}。</p>
+   <div class="grid g4" style="margin-bottom:24px">
+    ${kpi('年收入', yen(T.inc), `月平均 ${yen(T.inc / n)}`)}
+    ${kpi('年支出與提撥', yen(out), `月平均 ${yen(out / n)}`)}
+    ${kpi('年存錢', yen(T.bal), `月平均 ${yen(T.bal / n)}`, T.bal)}
+    ${kpi(`${mShort(cur.mk)} 存錢`, yen(cur.bal), `儲蓄率 ${rate(cur)}`, cur.bal)}
+   </div>
+   <section class="card"><h2>每月收入與支出結構</h2><div class="fig" id="pStack"><svg></svg></div>${legend([...comps.map(([l, , c]) => [l, c]), ['收入', 'var(--ink)']])}
+    <p class="note">長條＝當月個人負擔的支出與提撥；虛線＝收入。虛線高出長條的部分就是當月存下的錢。</p></section>
+   <div class="grid g2" style="margin-top:24px;align-items:start">
+    <section class="card"><h2>每月存錢與年累計</h2><div class="fig sm" id="pSav"><svg></svg></div>${legend([['每月存錢', 'var(--c6)'], ['年累計', 'var(--slate)']])}</section>
+    <section class="card"><h2>${yr} 年拆解</h2><table><thead><tr><th></th><th class="r">金額</th><th class="r">佔收入</th></tr></thead><tbody>
+      ${row('收入', T.inc)}${comps.map(([l, f]) => row(l, -T[f])).join('')}${row('存錢', T.bal, true)}</tbody></table>
+      <p class="note">共同分擔＝依收入比例分擔的共同生活費與共同固定支出；預算外提撥＝家庭基金的分擔份＋個人預算外提撥。</p></section>
+   </div>
+   <div class="grid g2" style="margin-top:24px;align-items:start">
+    <section class="card"><h2>自付（預算內）分類</h2>${catList.length ? `<div class="bars">${catList.map(([c, a]) => `<div class="row"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</span><div><div class="track"><div class="fill" style="width:${a / cmx * 100}%;background:${catColor(c)}"></div></div><div class="meta">${T.self ? Math.round(a / T.self * 100) : 0}% · 月均 ${yen(a / n)}</div></div><span class="num" style="text-align:right">${yen(a)}</span></div>`).join('')}</div>` : '<p class="mute">今年沒有自付紀錄</p>'}</section>
+    <section class="card"><h2>個人預算外基金</h2><table><tbody>
+      <tr><td>今年提撥</td><td class="r num">${yen(T.psAllot)}</td></tr><tr><td>今年花掉</td><td class="r num">${yen(-T.psSpent)}</td></tr>
+      <tr class="tot"><td>${mShort(keys.at(-1))} 底餘額</td><td class="r num ${cls(P.at(-1).psBal)}">${yen(P.at(-1).psBal)}</td></tr></tbody></table>
+      <p class="note">提撥在算存錢時已先扣掉；基金裡的錢之後花在預算外（衣物、鞋子等），所以花掉時不再算一次。</p></section>
+   </div>
+   ${`<section class="card" style="margin-top:24px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">對照存款現金流</h2><button class="btn ghost sm" data-go="cash">存款現金流 →</button></div>
+     ${cbOn ? `<div class="fig sm" id="pCash"><svg></svg></div>${legend([['帳面存錢（年累計）', 'var(--slate)'], ['現金結餘（年累計）', 'var(--c3)'], ['存款實際增減（年累計）', 'var(--c6)']])}
+     <p class="note">帳面存錢＝上面算出的存錢；現金結餘＝收入 − 共同分擔 − 自付${L ? ' − 個人固定支出' : ''}（不扣折舊和預算外提撥，因為這兩筆錢其實還在帳戶裡）；存款實際增減＝存款快照的月底合計減上個月底。${cbLast ? `今年到目前：現金結餘 ${yen(P.reduce((s, x, i) => s + (i <= CB.indexOf(cbLast) ? x.cashBal : 0), 0))}，存款實際 ${yen(cbLast.ytd, true)}。` : ''}兩者的落差可能來自兩人之間還沒結清的錢、尚未入帳的報帳、匯率變動、沒記到的收支，或快照日不在月底。</p>`
+     : `<p class="mute">${(S.meta[cashKey()]?.snaps || []).length ? '存款快照要有連續兩個月（上個月底和這個月）才算得出增減，下個月再登錄一次就會出現比對。' : '今年還沒有存款快照，登錄後這裡會比對帳面存錢和存款實際增減。'}</p>`}</section>`}
+   <section class="card" style="margin-top:24px"><div class="toolbar" style="justify-content:space-between"><h2 style="margin:0">月度明細</h2><button class="btn ghost sm" id="copyP">複製為表格</button></div>
+   <div class="scroll"><table id="ptab"><thead><tr><th>月份</th><th class="r">收入</th>${comps.map(([l]) => `<th class="r">${l}</th>`).join('')}<th class="r">存錢</th><th class="r">儲蓄率</th><th class="r">年累計</th>${cbOn ? '<th class="r">存款增減</th>' : ''}</tr></thead><tbody>
+   ${P.map((x, i) => `<tr${x.mk === S.cur ? ' style="background:var(--panel)"' : ''}><td style="white-space:nowrap">${mShort(x.mk)}</td><td class="r num">${yen(x.inc)}</td>${comps.map(([, f]) => `<td class="r num">${yen(x[f])}</td>`).join('')}<td class="r num ${cls(x.bal)}"><b>${yen(x.bal)}</b></td><td class="r num">${rate(x)}</td><td class="r num ${cls(x.ytd)}">${yen(x.ytd)}</td>${cbOn ? `<td class="r num ${cls(CB[i].delta)}">${CB[i].delta == null ? '—' : yen(CB[i].delta, true)}</td>` : ''}</tr>`).join('')}
+   <tr class="tot"><td>合計</td><td class="r num">${yen(T.inc)}</td>${comps.map(([, f]) => `<td class="r num">${yen(T[f])}</td>`).join('')}<td class="r num ${cls(T.bal)}">${yen(T.bal)}</td><td class="r num">${rate(T)}</td><td></td>${cbOn ? '<td></td>' : ''}</tr>
+   </tbody></table></div><p class="note">灰底＝目前選的月份。</p></section>`;
+  const labels = keys.map(mShort);
+  stackBars($('#pStack'), labels, comps.map(([name, f, color]) => ({ name, color, values: P.map(x => x[f]) })), { values: P.map(x => x.inc), color: 'var(--ink)', name: '收入' });
+  lineChart($('#pSav'), labels, [{ name: '每月存錢', values: P.map(x => x.bal), color: 'var(--c6)', w: 1.6 }, { name: '年累計', values: P.map(x => x.ytd), color: 'var(--slate)', end: true }], { dots: true });
+  if (cbOn) { let acc = 0; lineChart($('#pCash'), labels, [{ name: '帳面存錢', values: P.map(x => x.ytd), color: 'var(--slate)', end: true }, { name: '現金結餘', values: P.map(x => acc += x.cashBal), color: 'var(--c3)', end: true }, { name: '存款實際增減', values: CB.map(x => x.ytd), color: 'var(--c6)', end: true }], { dots: true }); }
+  v.querySelectorAll('[data-py]').forEach(b => b.onclick = () => { S.pYear = b.dataset.py; render(); });
+  $('#copyP').onclick = () => { const t = $('#ptab'); const tsv = [...t.rows].map(r => [...r.cells].map(c => c.textContent.replace(/[¥,]/g, '').replace('−', '-')).join('\t')).join('\n'); navigator.clipboard.writeText(tsv).then(() => toast('已複製'), () => toast('無法複製')); };
+}
+
 // ================= month settings =================
 function listEditor(id, rows, cols, title, addLabel) {
   return `<section class="card"><h2>${esc(title)}</h2><div class="scroll"><table class="${id} ed"><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.t)}</th>`).join('')}<th></th></tr></thead><tbody>
@@ -1961,11 +2114,50 @@ let FX_TBL = null;
 function fxTable() { if (!FX_TBL) FX_TBL = FX_RAW.split(';').map(r => { const [d, u, t] = r.split(','); return { d: `20${d.slice(0, 2)}-${d.slice(2, 4)}-${d.slice(4, 6)}`, USD: +u, TWD: +t }; }); return FX_TBL; }
 function fxHist(d) { const T = fxTable(); let lo = 0, hi = T.length - 1, k = 0; if (d < T[0].d) return T[0]; while (lo <= hi) { const m = (lo + hi) >> 1; if (T[m].d <= d) { k = m; lo = m + 1; } else hi = m - 1; } return T[k]; }
 const FX_DEF = { target: '台銀(轉換日幣)', src: ['台銀(外幣）', '台銀（台幣活存'] };
+// ---- 存款現金流：Liang、Pu 各自一份帳戶與快照（meta/cash、meta/cashP）----
+const cashKey = () => ME === 'P' ? 'cashP' : 'cash';
+function cashDoc() {
+  const k = cashKey(); let C = S.meta[k];
+  if (!C) C = S.meta[k] = k === 'cashP' ? { accounts: [], snaps: [], exclude: [], fxAcc: { target: '', src: [] }, dropRFX: 1 } : { accounts: [], cards: [], snaps: [], exclude: [] };
+  if (!C.exclude) C.exclude = k === 'cash' ? ['台銀(外幣）', '台銀（台幣活存'] : [];
+  if (!C.dropRFX) { C.dropRFX = 1; if (C.accounts.includes('樂天FX+黃金')) C.accounts = C.accounts.filter(a => a !== '樂天FX+黃金'); touchMeta(k); }
+  return C;
+}
+function accManager(C, CK) { // 管理帳戶：新增、改名、刪除、排序、是否計入合計、台幣帳戶自動換算日幣
+  const FX0 = C.fxAcc || (CK === 'cash' ? FX_DEF : { target: '', src: [] });
+  const W = { list: C.accounts.map(a => ({ n: a, o: a, inc: !C.exclude.includes(a) })), t: FX0.target || '', src: (FX0.src || []).slice() };
+  const body = () => { const names = W.list.map(x => x.n.trim()).filter(Boolean);
+    return `<h2>管理帳戶</h2><p class="note">可以新增郵局、北洋銀行等帳戶。改名會一併改掉過去快照裡的名稱；刪除後，過去的合計也不再算進這個帳戶（只是結清的帳戶，請改登錄餘額 0）。</p>
+    <div class="grid" style="gap:6px">${W.list.map((x, i) => { const isSrc = !!W.t && W.src.includes(x.n); return `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:6px;align-items:center"><input class="inp" data-an="${i}" value="${esc(x.n)}" placeholder="帳戶名稱，例如 郵局"><label class="note" style="white-space:nowrap;display:flex;gap:4px;align-items:center;margin:0"><input type="checkbox" data-ai="${i}" ${x.inc && !isSrc ? 'checked' : ''} ${isSrc ? 'disabled' : ''}>計入合計</label><button class="icon" data-au="${i}" aria-label="上移" ${i ? '' : 'disabled'}>↑</button><button class="icon" data-ad="${i}" aria-label="刪除" style="color:var(--red)">✕</button></div>`; }).join('') || '<p class="mute">還沒有帳戶</p>'}</div>
+    <button class="btn ghost sm" id="aAdd" style="margin-top:8px">＋ 新增帳戶</button>
+    <h3 style="margin-top:16px">台幣帳戶自動換算日幣（不需要可不設）</h3>
+    <label class="field">換算後記在<select id="aT"><option value="">不使用</option>${names.map(n => `<option value="${esc(n)}" ${n === W.t ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+    ${W.t ? `<div class="chips" style="margin-top:6px">${names.filter(n => n !== W.t).map(n => `<button class="chip" data-as="${esc(n)}" aria-pressed="${W.src.includes(n)}">${esc(n)}</button>`).join('')}</div><p class="note">選用台幣登錄的帳戶：以台幣輸入、不直接計入合計，合計後依快照日匯率換算成日幣，記在「${esc(W.t)}」。</p>` : ''}
+    <div class="toolbar" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="aOk">儲存</button></div>`; };
+  const save = () => {
+    const names = W.list.map(x => x.n.trim());
+    if (names.some(n => !n)) { toast('帳戶名稱不能空白'); return; } if (new Set(names).size !== names.length) { toast('帳戶名稱重複'); return; }
+    const ren = {}; W.list.forEach(x => { if (x.o && x.o !== x.n.trim()) ren[x.o] = x.n.trim(); });
+    if (Object.keys(ren).length) for (const s of C.snaps) { const b = {}; for (const [k, v] of Object.entries(s.b || {})) b[ren[k] || k] = v; s.b = b; }
+    const t = names.includes(W.t.trim()) ? W.t.trim() : ''; const src = t ? W.src.map(n => n.trim()).filter(n => names.includes(n) && n !== t) : [];
+    C.accounts = names; C.exclude = [...new Set([...W.list.filter(x => !x.inc).map(x => x.n.trim()), ...src])]; C.fxAcc = { target: t, src };
+    touchMeta(CK); closeModal(); toast('已更新帳戶'); render();
+  };
+  const draw = () => modal(body(), bx => {
+    bx.querySelectorAll('[data-an]').forEach(el => el.oninput = () => { const x = W.list[+el.dataset.an]; const old = x.n; x.n = el.value; W.src = W.src.map(n => n === old ? el.value : n); if (W.t && W.t === old) W.t = el.value; });
+    bx.querySelectorAll('[data-ai]').forEach(el => el.onchange = () => { W.list[+el.dataset.ai].inc = el.checked; });
+    bx.querySelectorAll('[data-au]').forEach(el => el.onclick = () => { const i = +el.dataset.au; [W.list[i - 1], W.list[i]] = [W.list[i], W.list[i - 1]]; draw(); });
+    bx.querySelectorAll('[data-ad]').forEach(el => el.onclick = () => { const x = W.list.splice(+el.dataset.ad, 1)[0]; W.src = W.src.filter(n => n !== x.n); if (W.t === x.n) W.t = ''; draw(); });
+    bx.querySelector('#aAdd').onclick = () => { W.list.push({ n: '', o: '', inc: true }); draw(); const ins = $('#modalBox').querySelectorAll('[data-an]'); ins[ins.length - 1]?.focus(); };
+    bx.querySelector('#aT').onchange = e => { W.t = e.target.value; W.src = W.src.filter(n => n !== W.t); draw(); };
+    bx.querySelectorAll('[data-as]').forEach(el => el.onclick = () => { const n = el.dataset.as; W.src = W.src.includes(n) ? W.src.filter(x => x !== n) : [...W.src, n]; draw(); });
+    bx.querySelector('#aOk').onclick = save;
+  });
+  draw();
+}
 function viewCash(v) {
-  const C = S.meta.cash || (S.meta.cash = { accounts: [], cards: [], snaps: [], exclude: [] });
-  C.exclude = C.exclude || ['台銀(外幣）', '台銀（台幣活存'];
-  if (!C.dropRFX) { C.dropRFX = 1; if (C.accounts.includes('樂天FX+黃金')) C.accounts = C.accounts.filter(a => a !== '樂天FX+黃金'); touchMeta('cash'); }
-  const FXA = C.fxAcc || FX_DEF; const isConv = a => a === FXA.target;
+  const CK = cashKey(); const C = cashDoc();
+  const FXA = C.fxAcc || FX_DEF; const isConv = a => !!a && a === FXA.target;
   const snaps = [...C.snaps].sort((a, b) => a.d < b.d ? -1 : 1);
   // rate for a snapshot: its own stored rate, else historical table
   const implied = s => { const b = s.b || {}, base = FXA.src.reduce((t, a) => t + (+b[a] || 0), 0); return b[FXA.target] > 0 && base > 0 ? Math.round(b[FXA.target] / base * 1e4) / 1e4 : 0; };
@@ -1984,13 +2176,13 @@ function viewCash(v) {
   const accField = a => isConv(a)
     ? `<label class="field">${esc(a)}<input class="inp num" id="convOut" readonly tabindex="-1" style="background:var(--line);color:var(--mute)" value=""></label>`
     : `<label class="field">${esc(a)}${FXA.src.includes(a) ? '（台幣）' : ''}<input class="inp num" data-acc="${esc(a)}" inputmode="decimal" value="${esc(lastB[a] ?? '')}"></label>`;
-  v.innerHTML = `<h1>存款合計 ${yen(lt.assets)}${yr ? `，今年 ${yen(lt.assets - yr.assets, true)}` : ''}</h1><p class="lede">各帳戶以最近一次登錄的餘額結轉加總（不含：${C.exclude.map(esc).join('、') || '無'}）。約合 ${fmtC(lt.usd, 'US$')}／${fmtC(lt.twd, 'NT$')}${yr ? `（今年 ${fmtC(lt.usd - yr.usd, 'US$', true)}／${fmtC(lt.twd - yr.twd, 'NT$', true)}）` : ''}。</p>
-   <h3>日圓計價</h3><div class="fig" id="cashFig"><svg></svg></div>
+  v.innerHTML = `<h1>${ME === 'P' ? 'Pu' : 'Liang'} 存款合計 ${yen(lt.assets)}${yr ? `，今年 ${yen(lt.assets - yr.assets, true)}` : ''}</h1><p class="lede">各帳戶以最近一次登錄的餘額結轉加總（不含：${C.exclude.map(esc).join('、') || '無'}）。約合 ${fmtC(lt.usd, 'US$')}／${fmtC(lt.twd, 'NT$')}${yr ? `（今年 ${fmtC(lt.usd - yr.usd, 'US$', true)}／${fmtC(lt.twd - yr.twd, 'NT$', true)}）` : ''}。</p>
+   ${series.length ? `<h3>日圓計價</h3><div class="fig" id="cashFig"><svg></svg></div>
    <div class="grid g2" style="margin-top:16px"><div><h3>美元計價（US$）</h3><div class="fig" id="cashFigU" style="min-height:200px"><svg></svg></div></div><div><h3>台幣計價（NT$）</h3><div class="fig" id="cashFigT" style="min-height:200px"><svg></svg></div></div></div>
-   <p class="mute" style="font-size:12px">美元、台幣換算：各快照日的匯率（新快照依日期自動查詢，可修改；舊快照用美國聯準會 H.10 歷史匯率）。</p>
+   <p class="mute" style="font-size:12px">美元、台幣換算：各快照日的匯率（新快照依日期自動查詢，可修改；舊快照用美國聯準會 H.10 歷史匯率）。</p>` : '<p class="mute">還沒有快照。新增帳戶並儲存第一筆快照後，這裡會出現趨勢圖。</p>'}
    <div class="grid g2" style="margin-top:24px;align-items:start">
     <section class="card"><h2>新增快照</h2><label class="field">日期<input type="date" class="inp" id="snD" value="${todayStr()}"></label>
-      <div class="grid g2" style="margin-top:8px">${C.accounts.map(accField).join('')}</div>
+      ${C.accounts.length ? '' : '<p class="note" style="margin-top:8px">還沒有帳戶：先按「管理帳戶」新增，例如郵局、北洋銀行。</p>'}<div class="grid g2" style="margin-top:8px">${C.accounts.map(accField).join('')}</div>
       <h3 style="margin-top:12px">匯率 <span class="mute" id="fxNote" style="font-size:12px;font-weight:400"></span></h3><div class="grid g2"><label class="field">1 台幣 ＝ ? 日圓<input class="inp num" id="fxT" inputmode="decimal" value="${esc(curFx.TWD)}"></label><label class="field">1 美元 ＝ ? 日圓<input class="inp num" id="fxU" inputmode="decimal" value="${esc(curFx.USD)}"></label></div>
       ${hasConv ? `<p class="mute" style="font-size:12px;margin-top:6px">${esc(FXA.target)} 自動計算：（${FXA.src.map(esc).join(' ＋ ')}）× 台幣匯率。</p>` : ''}
       <div class="toolbar" style="margin-top:12px"><button class="btn pri" id="snSave">儲存快照</button><button class="btn ghost sm" id="accEdit">管理帳戶</button></div></section>
@@ -1998,9 +2190,9 @@ function viewCash(v) {
       ${recent.map(s => { const i = series.findIndex(x => x.d === s.d); const x = series[i], p = series[i - 1]; return `<tr><td>${esc(s.d)}</td><td class="r num">${yen(x?.assets)}</td><td class="r num ${p ? cls(x.assets - p.assets) : ''}">${p ? yen(x.assets - p.assets, true) : ''}</td><td><button class="icon" data-snap="${esc(s.id || s.d)}" aria-label="檢視">⋯</button></td></tr>`; }).join('')}
     </tbody></table></div></section></div>`;
   const labels = series.map(x => x.d.slice(2, 7).replace('-', '/'));
-  lineChart($('#cashFig'), labels, [{ name: '存款合計', values: series.map(x => x.assets), color: 'var(--slate)', end: true }]);
-  lineChart($('#cashFigU'), labels, [{ name: '美元', values: series.map(x => x.usd), color: 'var(--slate)', end: true }]);
-  lineChart($('#cashFigT'), labels, [{ name: '台幣', values: series.map(x => x.twd), color: 'var(--slate)', end: true }]);
+  if (series.length) lineChart($('#cashFig'), labels, [{ name: '存款合計', values: series.map(x => x.assets), color: 'var(--slate)', end: true }]);
+  if (series.length) lineChart($('#cashFigU'), labels, [{ name: '美元', values: series.map(x => x.usd), color: 'var(--slate)', end: true }]);
+  if (series.length) lineChart($('#cashFigT'), labels, [{ name: '台幣', values: series.map(x => x.twd), color: 'var(--slate)', end: true }]);
   const rateIn = id => parseFloat(($(id).value || '').replace(/[^0-9.]/g, ''));
   const convVal = () => { const r = rateIn('#fxT') || 0; let t = 0; for (const a of FXA.src) { const el = v.querySelector(`[data-acc="${CSS.escape(a)}"]`); t += el ? (el.value !== '' ? evalExpr(el.value) || 0 : 0) : (lastB[a] || 0); } return t * r; };
   const upd = () => { const o = $('#convOut'); if (o) o.value = Math.round(convVal()).toLocaleString('ja-JP'); };
@@ -2011,20 +2203,20 @@ function viewCash(v) {
   $('#snD').onchange = e => { fxTouched = false; if (e.target.value) fillFx(e.target.value); };
   fillFx($('#snD').value);
   $('#snSave').onclick = () => {
-    const d = $('#snD').value; if (!d) return; const b = {};
+    const d = $('#snD').value; if (!d) return; if (!C.accounts.length) { toast('請先在「管理帳戶」新增帳戶'); return; } const b = {};
     const T = rateIn('#fxT'), U = rateIn('#fxU');
     if (!(T > 0) || !(U > 0)) { toast('請輸入匯率'); return; }
     v.querySelectorAll('[data-acc]').forEach(el => { if (el.value !== '') b[el.dataset.acc] = evalExpr(el.value); });
     if (hasConv && FXA.src.some(a => b[a] != null)) b[FXA.target] = Math.round(convVal());
     const fx = { TWD: T, USD: U };
     const ex = C.snaps.find(s => s.d === d); if (ex) { ex.b = b; ex.fx = fx; } else C.snaps.push({ id: uid(), d, b, fx });
-    touchMeta('cash'); toast('已儲存快照'); render();
+    touchMeta(CK); toast('已儲存快照'); render();
   };
   v.querySelectorAll('[data-snap]').forEach(b => b.onclick = () => {
     const s = C.snaps.find(x => (x.id || x.d) === b.dataset.snap); if (!s) return; const r = rateOf(s);
-    modal(`<h2>${esc(s.d)} 快照</h2><table>${Object.entries(s.b || {}).map(([k, x]) => `<tr><td>${esc(k)}</td><td class="r num">${FXA.src.includes(k) ? fmtC(x, 'NT$') : yen(x)}</td></tr>`).join('')}<tr><td class="mute">匯率</td><td class="r num mute">1 台幣＝¥${esc(r.TWD)}・1 美元＝¥${esc(r.USD)}</td></tr></table><div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="snDel" style="color:var(--red)">刪除快照</button><button class="btn" data-close>關閉</button></div>`, bx => bx.querySelector('#snDel').onclick = () => { C.snaps.splice(C.snaps.indexOf(s), 1); touchMeta('cash'); closeModal(); render(); });
+    modal(`<h2>${esc(s.d)} 快照</h2><table>${Object.entries(s.b || {}).map(([k, x]) => `<tr><td>${esc(k)}</td><td class="r num">${FXA.src.includes(k) ? fmtC(x, 'NT$') : yen(x)}</td></tr>`).join('')}<tr><td class="mute">匯率</td><td class="r num mute">1 台幣＝¥${esc(r.TWD)}・1 美元＝¥${esc(r.USD)}</td></tr></table><div class="toolbar" style="justify-content:space-between"><button class="btn ghost" id="snDel" style="color:var(--red)">刪除快照</button><button class="btn" data-close>關閉</button></div>`, bx => bx.querySelector('#snDel').onclick = () => { C.snaps.splice(C.snaps.indexOf(s), 1); touchMeta(CK); closeModal(); render(); });
   });
-  $('#accEdit').onclick = () => modal(`<h2>管理帳戶</h2><label class="field">存款帳戶（每行一個）<textarea id="accA" rows="8">${esc(C.accounts.join('\n'))}</textarea></label><label class="field">不計入合計（非日幣等，每行一個）<textarea id="accX" rows="3">${esc(C.exclude.join('\n'))}</textarea></label><label class="field">自動換算日幣的帳戶<input class="inp" id="accT" value="${esc(FXA.target)}"></label><label class="field">換算來源（台幣帳戶，每行一個）<textarea id="accS" rows="2">${esc(FXA.src.join('\n'))}</textarea></label><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="accOk">儲存</button></div>`, bx => bx.querySelector('#accOk').onclick = () => { const sp = id => bx.querySelector(id).value.split('\n').map(x => x.trim()).filter(Boolean); C.accounts = sp('#accA'); C.exclude = sp('#accX'); C.fxAcc = { target: bx.querySelector('#accT').value.trim(), src: sp('#accS') }; touchMeta('cash'); closeModal(); render(); });
+  $('#accEdit').onclick = () => accManager(C, CK);
 }
 
 // ================= settings: 主分類／子分類 =================
@@ -2124,7 +2316,7 @@ function viewSettings(v) {
   bindCatEditor(v, st);
   $('#sSave').onclick = async () => {
     const url = $('#sUrl').value.trim(), tok = $('#sTok').value.trim();
-    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'assets', 'reimb', 'fx', 'proj']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
+    if (url !== SY.url) { SY.seq = 0; SY.revs = {}; for (const k of monthKeys()) SY.dirty['months/' + k] = 1; for (const k of ['settings', 'cash', 'cashP', 'assets', 'reimb', 'fx', 'proj']) if (S.meta[k]) SY.dirty['meta/' + k] = 1; }
     SY.url = url; SY.token = tok; SY.err = ''; saveLocal();
     if (ls.get(LS_SYNC, {}).url !== url) { toast('無法在這個視窗保存設定，請看頁面上方說明'); render(); return; }
     await syncNow(); render(); toast(SY.err ? '同步失敗：' + SY.err : '已同步');
@@ -2133,14 +2325,14 @@ function viewSettings(v) {
   $('#sUrl').addEventListener('change', keep); $('#sTok').addEventListener('change', keep);
   $('#sNow').onclick = async () => { keep(); await syncNow(); render(); };
   $('#expAllCsv').onclick = exportAllCsv;
-  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
+  $('#exp').onclick = () => { const json = JSON.stringify({ months: S.months, settings: S.meta.settings, cash: S.meta.cash, cashP: S.meta.cashP, assets: S.meta.assets, reimb: S.meta.reimb, fx: S.meta.fx, proj: S.meta.proj }); modal(`<h2>匯出 JSON</h2><textarea class="inp" rows="10" readonly>${esc(json)}</textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn" id="cpJ">複製</button><button class="btn ghost" data-close>關閉</button></div>`, b => b.querySelector('#cpJ').onclick = () => navigator.clipboard.writeText(json).then(() => toast('已複製'), () => toast('請手動選取複製'))); };
   $('#impJ').onclick = () => modal(`<h2>匯入 JSON</h2><p class="note">會覆蓋目前所有資料，並同步到雲端與其他裝置。</p><input type="file" accept=".json,application/json" id="jFile" class="inp"><textarea class="inp" id="jIn" rows="8" placeholder="或貼上 JSON"></textarea><div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="jOk">匯入</button></div>`, b => b.querySelector('#jOk').onclick = async () => {
     try { const d = await readJsonInput(b.querySelector('#jFile'), b.querySelector('#jIn')); closeModal(); applyImport(d); } catch (e) { toast('匯入失敗：' + e.message); } });
   $('#resetDev').onclick = () => ask('清除這台裝置的資料？', pendingCount() ? `還有 ${pendingCount()} 份資料沒同步，清除後會遺失。` : '雲端資料不受影響，之後可以重新下載。', '清除', () => { try { localStorage.removeItem(LS_DATA); localStorage.removeItem(LS_SYNC); } catch { } location.reload(); }, true);
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v45';
+const APP_VERSION = 'kk-v47';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
