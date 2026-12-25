@@ -263,6 +263,24 @@ const ENGINE = (() => {
     if (!start) return false; const s = pdate(start); const due = addMonths(start, months);
     return s < mEnd && due >= mEnd;
   }
+  // ---- 高價品折舊（2027-01 起的規則）：每月折舊 ＝ 價格 ÷ 月數，取整，零頭在最後一個月補齊，不乘通膨係數 ----
+  // 2027 年起買的從購買的下個月開始扣；之前買的維持從購買當月開始（才不會多扣或少扣一個月）。a.x＝報廢日：那個月照扣，下個月起停止
+  const mIdx = k => { const [y, m] = k.split('-').map(Number); return y * 12 + m; };
+  const depOff = a => a.d.slice(0, 7) >= PERS_FROM ? 1 : 0;
+  const depBase = (a, c) => { const q = 10 ** decOf(c); return Math.floor((+a.a || 0) / a.m * q + 1e-9) / q; };
+  const depN = (a, mk) => mIdx(mk) - mIdx(a.d) - depOff(a) + 1; // 到 mk 為止扣到第幾次
+  function depOf(a, mk, infl, c) { // 這一件在 mk 這個月的折舊
+    if (!a.d || !(a.m > 0) || (a.x && mk > a.x.slice(0, 7))) return 0;
+    if (mk < PERS_FROM) return activeAt(a.d, a.m, eom(mk)) ? assetMonthly(a, infl) : 0;
+    const n = depN(a, mk); if (n < 1 || n > a.m) return 0;
+    return n < a.m ? depBase(a, c) : (+a.a || 0) - depBase(a, c) * (a.m - 1);
+  }
+  function remOf(a, mk, c) { // mk 這個月扣完後的剩餘價值（不看報廢）
+    if (!a.d || !(a.m > 0)) return 0; const n = depN(a, mk);
+    return n >= a.m ? 0 : (+a.a || 0) - depBase(a, c) * Math.max(0, n);
+  }
+  const scrapOf = (a, c) => a.x ? remOf(a, a.x.slice(0, 7), c) : 0; // 報廢時的剩餘價值，由家庭基金扣
+  const depEnd = a => addMonths(a.d, a.m + depOff(a)); // 最後一次折舊的月底
   function compute(months, settings, assetsDoc, today = new Date(), joint = new Set()) {
     const keys = Object.keys(months).sort();
     const op = settings.opening || {}; const cats = settings.lifeCats;
@@ -279,12 +297,12 @@ const ENGINE = (() => {
       for (const c of cats) {
         const budget = +(m.cats?.[c]) || 0;
         const ct = tx.filter(t => t.c === c && shared(t)); const spent = sum(ct, t => t.a);
-        const deficit = prev ? Math.min(prev.cat[c]?.remain ?? 0, 0) : 0;
+        const deficit = prev && !prev.pers ? Math.min(prev.cat[c]?.remain ?? 0, 0) : 0; // 2027-01 起超支由家庭基金補，不帶到下個月
         const subs = {}; for (const t of ct) { const k = t.sc || ''; subs[k] = (subs[k] || 0) + t.a; } // 子分類花費（共用主分類預算）
         cat[c] = { budget, spent, deficit: rst ? 0 : deficit, remain: rst ? 0 : budget - spent + deficit, subs };
       }
       const lifeSpent = sum(cats, c => cat[c].spent), lifeBudget = sum(cats, c => cat[c].budget);
-      const lifeRemain = sum(cats, c => cat[c].remain), lifeDeficit = sum(cats, c => cat[c].deficit);
+      const catRemain = sum(cats, c => cat[c].remain), lifeDeficit = sum(cats, c => cat[c].deficit);
       const fixedTotal = sum(m.fixed || [], f => +f.a || 0);
       const hhSpent = sum(tx.filter(t => t.c === '預算外' && shared(t)), t => t.a);
       const pers = mk >= PERS_FROM; const inPers = t => pers ? t.c !== '報帳' && t.c !== '還款' : t.c === '預算外'; // 從個人預算扣的紀錄
@@ -294,7 +312,23 @@ const ENGINE = (() => {
       const hhPrev = prev ? prev.hhBal : (op.hh || 0), psPrev = prev ? prev.psBal : (op.ps || 0);
       const jrPrev = prev ? prev.jrBal : (op.jr || 0), prPrev = prev ? prev.prBal : (op.pr || 0);
       const puPrev = prev ? prev.puCum : (op.pu || 0);
-      const hhBal = rst ? hhPrev : hhPrev + (+m.hhAllot || 0) - hhSpent, psBal = rst ? psPrev : psPrev + (+m.psAllot || 0) - psSpent;
+      const mEnd = eom(mk), mStart = pdate(mk + '-01');
+      const instOn = (rst ? [] : assetsDoc?.inst || []).filter(x => activeAt(x.d, x.m, mEnd));
+      const instHH = instOn.filter(x => (x.owner || '家庭') === '家庭'); const instMon = x => perMonth(x, settings.base);
+      const instRepay = sum(instHH, instMon);                                   // 家庭分期
+      const own = o => (rst ? [] : assetsDoc?.assets || []).filter(a => (a.owner || '個人') === o);
+      const dep = o => sum(own(o), a => depOf(a, mk, infl, settings.base));
+      const depPS = dep('個人'), depHH = dep('家庭'), depPu = dep('Pu');
+      // 2027-01 起：家庭的折舊與分期從生活費剩餘扣；月份結束後，整體剩餘（不論正負，含未分配的預算）由家庭基金調整
+      const setAside = pers ? depHH + instRepay : 0;
+      const unalloc = pers && !rst ? (+m.budgetTotal || 0) - fixedTotal - (+m.hhAllot || 0) - lifeBudget : 0; // 還沒分配到分類的可支配預算，也算生活費
+      const lifeAvail = lifeBudget + unalloc, lifeRemain = catRemain + unalloc - setAside;
+      const closed = today >= new Date(mEnd.getFullYear(), mEnd.getMonth() + 1, 1);
+      const sweepable = pers && !rst && lifeAvail > 0, sweep = sweepable && closed ? lifeRemain : 0;
+      const buys = pers ? own('家庭').filter(a => a.d && a.d.slice(0, 7) === mk) : [];
+      const assetShareP = sum(buys, a => a.p === 'L' ? (+a.a || 0) * sP : a.p === 'P' ? -(+a.a || 0) * sL : 0); // 購買時依收入比例分，不算支出
+      const scrapHH = pers ? sum(own('家庭').filter(a => a.x && a.x.slice(0, 7) === mk), a => scrapOf(a, settings.base)) : 0; // 報廢：基金扣剩餘價值，不產生應付
+      const hhBal = rst ? hhPrev : hhPrev + (+m.hhAllot || 0) - hhSpent + sweep - scrapHH, psBal = rst ? psPrev : psPrev + (+m.psAllot || 0) - psSpent;
       const jrBal = jrPrev + jrChange, prBal = prPrev + prChange;
       // Pu 個人：預算外基金與個人報帳（付款人 Q＝Pu 自付）
       const qpsSpent = sum(tx.filter(t => t.p === 'Q' && inPers(t)), t => t.a);
@@ -313,20 +347,14 @@ const ENGINE = (() => {
       // 代墊：幫對方付的錢對方全額要還（t.p＝支出的主人 Q/S，t.by＝實際付錢的人 L/P）；還款：分類「還款」，p＝還錢的人
       const advTx = sum(tx.filter(t => t.p === 'Q' && t.by === 'L' && cnt(t)), t => t.a) - sum(tx.filter(t => t.p === 'S' && t.by === 'P' && cnt(t)), t => t.a);
       const repayTx = sum(tx.filter(t => t.c === '還款' && t.p === 'P' && cnt(t)), t => t.a) - sum(tx.filter(t => t.c === '還款' && t.p === 'L' && cnt(t)), t => t.a);
-      const mEnd = eom(mk), mStart = pdate(mk + '-01');
-      const instOn = (rst ? [] : assetsDoc?.inst || []).filter(x => activeAt(x.d, x.m, mEnd));
-      const instHH = instOn.filter(x => (x.owner || '家庭') === '家庭'); const instMon = x => perMonth(x, settings.base);
-      const instRepay = sum(instHH, instMon);                                   // 家庭分期：從家庭可支配預算扣除
       const instShareP = instRepay * sP - sum(instHH.filter(x => x.p === 'P'), instMon); // 依收入比例由兩人負擔
       const instOwn = o => sum(instOn.filter(x => x.owner === o), instMon);
       const instL = instOwn('Liang') + instRepay * sL, instP = instOwn('Pu') + instRepay * sP; // 各人負擔的分期（個人＋家庭份）
-      const puMonth = lifeShareP + fixedShareP + rbShareP + instShareP;
+      const puMonth = lifeShareP + fixedShareP + rbShareP + instShareP + assetShareP;
       const puCum = puPrev + puMonth - (+m.repay || 0) - repayTx + advSum + advTx;
-      const dep = own => sum((rst ? [] : assetsDoc?.assets || []).filter(a => (a.owner || '個人') === own && activeAt(a.d, a.m, mEnd)), a => assetMonthly(a, infl));
-      const depPS = dep('個人'), depHH = dep('家庭'), depPu = dep('Pu');
       const deduct = fixedTotal + (+m.hhAllot || 0);  // 總預算 − 共同固定 − 家庭預算外 ＝ 生活支出預算
       const disposable = (+m.budgetTotal || 0) - deduct;
-      const hhTotal = lifeSpent + (+m.hhAllot || 0) + fixedTotal;
+      const hhTotal = lifeSpent + (+m.hhAllot || 0) + fixedTotal + setAside;
       const surplus = (+m.budgetTotal || 0) - hhTotal;
       const dim = mEnd.getDate();
       const ref = today <= mEnd ? today : mEnd;
@@ -343,23 +371,24 @@ const ENGINE = (() => {
       const inBudget = sharedCost + selfPaid + pFixed;
       const incomeMinus = incL - inBudget;
       const hhAllotShare = (+m.hhAllot || 0) * sL;
-      const balance = incomeMinus - depPS - depHH * sL - hhAllotShare - (+m.psAllot || 0);
+      const balance = incomeMinus - depPS - depHH * sL - hhAllotShare - (+m.psAllot || 0) - sweep * sL; // 轉入基金的結餘不再算自己的存錢；基金補的超支加回來
       ytd += balance;
       // Pu 存錢：和 Liang 同一套算法
       const sharedCostP = sP * (lifeSpent + fixedTotal), hhAllotShareP = (+m.hhAllot || 0) * sP;
-      const balanceP = incP - sharedCostP - puSelf - depPu - depHH * sP - hhAllotShareP - (+m.psAllotP || 0);
+      const balanceP = incP - sharedCostP - puSelf - depPu - depHH * sP - hhAllotShareP - (+m.psAllotP || 0) - sweep * sP;
       ytdP += balanceP;
       const byCat = {}; for (const t of tx) if (t.c !== '還款') byCat[t.c] = (byCat[t.c] || 0) + t.a;
       const r = { mk, pers, sL, sP, cat, lifeSpent, lifeBudget, lifeRemain, lifeDeficit, fixedTotal, hhSpent, psSpent, hhPrev, hhBal, psPrev, psBal,
         jrPrev, jrChange, jrBal, prPrev, prChange, prBal, paidL, paidP, rbShareP, lifeShareP, fixedShareP, puMonth, advSum, puPrev, puCum,
         instRepay, depPS, depHH, deduct, disposable, hhTotal, surplus, days, dim, avgFood, foodDaily, foodOver,
         sharedCost, selfPaid, puSelf, puSelfByCat, pFixed, inBudget, incomeMinus, hhAllotShare, balance, ytd, byCat, total: sum(tx.filter(t => t.c !== '還款'), t => t.a), advTx, repayTx,
-        qpsSpent, qpsPrev, qpsBal, qChange, qPrev, qBal, instShareP, instL, instP, depPu, sharedCostP, hhAllotShareP, balanceP, ytdP };
+        qpsSpent, qpsPrev, qpsBal, qChange, qPrev, qBal, instShareP, instL, instP, depPu, sharedCostP, hhAllotShareP, balanceP, ytdP,
+        setAside, unalloc, lifeAvail, closed, sweepable, sweep, assetShareP, scrapHH };
       out[mk] = r; prev = r;
     }
     return out;
   }
-  return { PERS_FROM, decOf, perMonth, compute, assetMonthly, activeAt, addMonths, pdate, eom, sum };
+  return { PERS_FROM, decOf, perMonth, compute, assetMonthly, depOf, remOf, scrapOf, depEnd, depBase, activeAt, addMonths, pdate, eom, sum };
 })();
 if (typeof module !== 'undefined') module.exports = ENGINE;
 {
@@ -1722,6 +1751,7 @@ function budgetCardHTML(mk, m, r) {
   const defs = `<p class="note">${A.showProj ? '預估月底＝目前花費＋近 3 個月平均×本月剩餘天數比例（沒有前幾個月資料時，以目前每日平均推算）。' : ''}${ed ? '建議＝把預估有結餘的分類和尚未分配的可支配預算，移給預估會超支的分類，總額不變、以 ' + yen(STEP()) + ' 為單位取整。' : ''}</p>`;
   return `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">生活費預算</h2>${ed ? '' : `<button class="btn ghost sm" id="ovEdit">調整預算</button>`}</div>
     <div class="bars">${rows}</div>
+    ${r.pers && !ed ? `<table style="margin-top:12px"><tbody><tr><td>各分類剩餘合計</td><td class="r num">${yen(r.lifeRemain + r.setAside - r.unalloc)}</td></tr>${Math.abs(r.unalloc) > HALF() ? `<tr><td>還沒分配到分類的預算</td><td class="r num">${yen(r.unalloc)}</td></tr>` : ''}${r.depHH ? `<tr><td>高價品折舊</td><td class="r num">${yen(-r.depHH)}</td></tr>` : ''}${r.instRepay ? `<tr><td>家庭分期</td><td class="r num">${yen(-r.instRepay)}</td></tr>` : ''}<tr class="tot"><td>生活費剩餘</td><td class="r num ${cls(r.lifeRemain)}">${yen(r.lifeRemain)}</td></tr></tbody></table><p class="note">${sweepNote(r)}</p>` : ''}
     ${ed ? `<p class="note" id="ovSum" style="margin-top:8px"></p><p class="note">${advice}</p>
       <div class="toolbar" style="margin-top:10px">${A.N ? `<button class="btn ghost sm" id="ovSug">套用建議</button>` : ''}<button class="btn ghost sm" data-go="month">改可支配預算…</button><span style="flex:1"></span><button class="btn ghost sm" id="ovCancel">取消</button><button class="btn pri sm" id="ovSave">儲存預算</button></div>`
       : (A.showProj && A.N ? `<p class="note" style="margin-top:8px">照目前速度，${names(A.overCats)} 會超支；按「調整預算」看建議怎麼移。</p>` : '')}
@@ -1761,13 +1791,13 @@ function viewOverview(v) {
   const offMonth = m.tx.filter(t => cats.includes(t.c) && isShared(t) && !t.d.startsWith(mk)).reduce((s, t) => s + t.a, 0);
   const isCur = mk === mkOf(todayStr()); const tday = isCur ? new Date().getDate() : dim;
   const cumShown = cum.map((x, i) => i < tday ? x + offMonth : null);
-  const pace = cum.map((_, i) => (r.lifeBudget + r.lifeDeficit) * (i + 1) / dim);
+  const pace = cum.map((_, i) => (r.lifeAvail + r.lifeDeficit - r.setAside) * (i + 1) / dim);
   v.innerHTML = `
    <h1>${mLabel(mk)}家庭支出 ${yen(r.hhTotal)}，${verdict}</h1>
-   <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭基金 ${yen(m.hhAllot)}</p>
+   <p class="lede">總預算 ${yen(m.budgetTotal)}；實際 生活支出 ${yen(r.lifeSpent)} ＋ 共同固定支出 ${yen(r.fixedTotal)} ＋ 家庭基金 ${yen(m.hhAllot)}${r.setAside ? ` ＋ 高價品折舊與分期 ${yen(r.setAside)}` : ''}</p>
    ${expBtn}
    <div class="grid g4" style="margin-bottom:24px">
-    ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeBudget)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}`, r.lifeRemain)}
+    ${kpi('生活費剩餘', yen(r.lifeRemain), `預算 ${yen(r.lifeAvail)}${r.lifeDeficit ? ` · 上月赤字 ${yen(r.lifeDeficit)}` : ''}${r.pers && r.depHH ? ` · 折舊 ${yen(-r.depHH)}` : ''}${r.pers && r.instRepay ? ` · 分期 ${yen(-r.instRepay)}` : ''}`, r.lifeRemain)}
     ${kpi('飲食 每日平均', yen(r.avgFood), `每日預算 ${yen(r.foodDaily)} · ${r.foodOver > 0 ? '透支 ' + yen(r.foodOver) : '結餘 ' + yen(-r.foodOver)}`, -r.foodOver)}
     ${kpi('Pu 應付累計', yen(r.puCum), `本月 ${yen(r.puMonth, true)}${m.repay ? ` · 已還 ${yen(m.repay)}` : ''}`)}
     ${ME === 'L' ? kpi('個人本月收支平衡', yen(r.balance), `年累計 ${yen(r.ytd)}`, r.balance) : kpi('個人本月收支平衡', yen(r.balanceP), `年累計 ${yen(r.ytdP)}`, r.balanceP)}
@@ -1782,29 +1812,31 @@ function viewOverview(v) {
    </div>
    <div class="grid g3" style="margin-top:24px;align-items:start">
     <section class="card"><h2>基金與報帳</h2><table><thead><tr><th></th><th class="r">上月</th><th class="r">本月</th><th class="r">餘額</th></tr></thead><tbody>
-      ${fundRow('家庭基金', r.hhPrev, (m.hhAllot || 0) - r.hhSpent, r.hhBal)}${ME === 'L' ? fundRow(r.pers ? '個人預算' : '個人預算外', r.psPrev, (m.psAllot || 0) - r.psSpent, r.psBal) : fundRow(r.pers ? '個人預算' : '個人預算外', r.qpsPrev, (m.psAllotP || 0) - r.qpsSpent, r.qpsBal)}
+      ${fundRow('家庭基金', r.hhPrev, r.pers ? r.hhBal - r.hhPrev : (m.hhAllot || 0) - r.hhSpent, r.hhBal)}${ME === 'L' ? fundRow(r.pers ? '個人預算' : '個人預算外', r.psPrev, (m.psAllot || 0) - r.psSpent, r.psBal) : fundRow(r.pers ? '個人預算' : '個人預算外', r.qpsPrev, (m.psAllotP || 0) - r.qpsSpent, r.qpsBal)}
       ${(() => { const a = myReimb(prevMk(mk)).open, b = myReimb(mk).open; return fundRow('我的報帳未入帳', a, b - a, b); })()}</tbody></table>
-      <p class="note">基金與個人預算：本月提撥 − 支出；報帳：你先付的減已入帳的，各專案見「專案與報帳」。</p></section>
+      <p class="note">基金與個人預算：本月提撥 − 支出${r.pers ? '，家庭基金再加上月底的生活費結餘、減掉報廢的剩餘價值' : ''}；報帳：你先付的減已入帳的，各專案見「專案與報帳」。</p></section>
     <section class="card"><h2>分攤</h2><table><tbody>
       <tr><td>Liang 先付（共同）</td><td class="r num">${yen(r.paidL)}</td></tr><tr><td>Pu 先付（共同）</td><td class="r num">${yen(r.paidP)}</td></tr>
-      <tr><td>生活費 Pu 應補</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td></tr><tr><td>固定支出 Pu 應補</td><td class="r num">${yen(r.fixedShareP)}</td></tr>${r.instShareP ? `<tr><td>家庭分期 Pu 應補</td><td class="r num ${cls(r.instShareP)}">${yen(r.instShareP)}</td></tr>` : ''}${r.rbShareP ? `<tr><td>共同報帳 Pu 應補</td><td class="r num ${cls(r.rbShareP)}">${yen(r.rbShareP)}</td></tr>` : ''}
+      <tr><td>生活費 Pu 應補</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td></tr><tr><td>固定支出 Pu 應補</td><td class="r num">${yen(r.fixedShareP)}</td></tr>${r.instShareP ? `<tr><td>家庭分期 Pu 應補</td><td class="r num ${cls(r.instShareP)}">${yen(r.instShareP)}</td></tr>` : ''}${r.assetShareP ? `<tr><td>高價品 Pu 應補（不算支出）</td><td class="r num ${cls(r.assetShareP)}">${yen(r.assetShareP)}</td></tr>` : ''}${r.rbShareP ? `<tr><td>共同報帳 Pu 應補</td><td class="r num ${cls(r.rbShareP)}">${yen(r.rbShareP)}</td></tr>` : ''}
       <tr><td>本月還款 / 代墊</td><td class="r num">${yen(-((m.repay || 0) + r.repayTx))} / ${yen(r.advSum + r.advTx, true)}</td></tr>
       <tr class="tot"><td>Pu 應付累計</td><td class="r num">${yen(r.puCum)}</td></tr></tbody></table>
       <p class="note">分攤比例 Liang ${(r.sL * 100).toFixed(1)}% · Pu ${(r.sP * 100).toFixed(1)}%（依收入）</p></section>
     ${ME === 'L' ? `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">個人收支</h2><button class="btn ghost sm" data-go="personal">月度／年度分析 →</button></div><table><tbody>
       <tr><td>收入</td><td class="r num">${yen(m.incL)}</td></tr><tr><td>共同生活費分擔</td><td class="r num">${yen(-r.sharedCost)}</td></tr>
       ${r.pers ? '' : `<tr><td>自付（預算內）</td><td class="r num">${yen(-r.selfPaid)}</td></tr>`}<tr><td>個人固定支出</td><td class="r num">${yen(-r.pFixed)}</td></tr>
-      <tr><td>折舊</td><td class="r num">${yen(-(r.depPS + r.depHH * r.sL))}</td></tr><tr><td>提撥（家庭基金份＋${r.pers ? '個人預算' : '個人預算外'}）</td><td class="r num">${yen(-(r.hhAllotShare + (m.psAllot || 0)))}</td></tr>
+      <tr><td>折舊</td><td class="r num">${yen(-(r.depPS + r.depHH * r.sL))}</td></tr><tr><td>提撥（家庭基金份＋${r.pers ? '個人預算' : '個人預算外'}）</td><td class="r num">${yen(-(r.hhAllotShare + (m.psAllot || 0)))}</td></tr>${sweepRow(r, r.sL)}
       <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td></tr></tbody></table></section>` : `<section class="card"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">個人收支</h2><button class="btn ghost sm" data-go="personal">月度／年度分析 →</button></div><table><tbody>
       <tr><td>收入</td><td class="r num">${yen(m.incP)}</td></tr><tr><td>共同生活費分擔</td><td class="r num">${yen(-r.sharedCostP)}</td></tr>
       ${r.pers ? '' : `<tr><td>自付（預算內）</td><td class="r num">${yen(-r.puSelf)}</td></tr>`}${Object.entries(r.puSelfByCat).map(([c, x]) => `<tr><td class="mute" style="padding-left:20px"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}</td><td class="r num mute">${yen(x)}</td></tr>`).join('')}
-      <tr><td>折舊（個人＋家庭份）</td><td class="r num">${yen(-(r.depPu + r.depHH * r.sP))}</td></tr><tr><td>提撥（家庭基金份＋${r.pers ? '個人預算' : '個人預算外'}）</td><td class="r num">${yen(-(r.hhAllotShareP + (m.psAllotP || 0)))}</td></tr>
+      <tr><td>折舊（個人＋家庭份）</td><td class="r num">${yen(-(r.depPu + r.depHH * r.sP))}</td></tr><tr><td>提撥（家庭基金份＋${r.pers ? '個人預算' : '個人預算外'}）</td><td class="r num">${yen(-(r.hhAllotShareP + (m.psAllotP || 0)))}</td></tr>${sweepRow(r, r.sP)}
       <tr class="tot"><td>本月收支平衡</td><td class="r num ${cls(r.balanceP)}">${yen(r.balanceP)}</td></tr></tbody></table><p class="note">「個人」的紀錄只出現在 Pu 的裝置上；基金、個人預算與報帳另外累計。</p></section>`}
    </div>`;
   $('#expPer').onclick = () => exportModal('month');
   bindBudgetCard(v, mk, m, r);
   lineChart($('#paceFig'), cum.map((_, i) => String(i + 1)), [{ name: '預算步調', values: pace, color: 'var(--slate)', dash: true, w: 1.6 }, { name: '累計', values: cumShown, color: 'var(--red)', end: true }]);
 }
+const sweepRow = (r, sh) => r.sweep ? `<tr><td>${r.sweep > 0 ? '生活費結餘轉入家庭基金' : '生活費超支由家庭基金補'}（我的份）</td><td class="r num">${yen(-r.sweep * sh, r.sweep < 0)}</td></tr>` : '';
+const sweepNote = r => !r.sweepable ? '' : r.closed ? (r.sweep >= 0 ? `已轉入家庭基金 ${yen(r.sweep)}。` : `超支 ${yen(-r.sweep)}，已由家庭基金補。`) : r.lifeRemain >= 0 ? '月份結束後，剩下的會轉入家庭基金。' : '目前整體超支；月份結束時仍超支，會由家庭基金補。';
 const kpi = (l, v, s, sign) => `<div class="kpi card"><div class="l">${esc(l)}</div><div class="v ${sign != null && sign < 0 ? 'neg' : ''}">${v}</div><div class="s">${s}</div></div>`;
 const fundRow = (n, p, c, b) => `<tr><td>${esc(n)}</td><td class="r num">${yen(p)}</td><td class="r num ${cls(c)}">${yen(c, true)}</td><td class="r num ${cls(b)}"><b>${yen(b)}</b></td></tr>`;
 
@@ -1890,9 +1922,10 @@ function sumCsv(keys) {
   for (const c of cats) { col(c + ' 預算', r => r.cat[c].budget); col(c + ' 支出', r => r.cat[c].spent); }
   col('共同固定支出', r => r.fixedTotal); col('家庭基金提撥', (r, m) => m.hhAllot); col('家庭基金支出', r => r.hhSpent); col('家庭基金餘額', r => r.hhBal, true);
   col('家庭總支出（含基金提撥）', r => r.hhTotal); col('盈餘', r => r.surplus); col('Pu 應付累計', r => r.puCum, true);
+  const nw = keys.some(isNew); if (nw) { col('家庭高價品折舊', r => r.pers ? r.depHH : 0); col('家庭分期', r => r.pers ? r.instRepay : 0); col('生活費結餘轉入家庭基金', r => r.sweep); col('報廢由家庭基金扣', r => r.scrapHH); col('高價品 Pu 應補', r => r.assetShareP); }
   col(who + ' 收入', (r, m, x) => x.inc); col(who + ' 共同分擔', (r, m, x) => x.share); col(who + ' 自付（預算內）', (r, m, x) => x.self);
   if (ME === 'L') col(who + ' 個人固定支出', (r, m, x) => x.pfix);
-  col(who + ' 折舊', (r, m, x) => x.dep); col(who + ' 基金與個人預算提撥', (r, m, x) => x.allot); col(who + ' 存錢', (r, m, x) => x.bal); col(who + ' 存錢年累計', (r, m, x) => x.ytd, true);
+  col(who + ' 折舊', (r, m, x) => x.dep); col(who + ' 基金與個人預算提撥', (r, m, x) => x.allot); if (nw) col(who + ' 生活費結餘轉入基金', (r, m, x) => x.sweep); col(who + ' 存錢', (r, m, x) => x.bal); col(who + ' 存錢年累計', (r, m, x) => x.ytd, true);
   const out = [['月份', ...C.map(c => c[0])], ...keys.map((k, i) => [k, ...C.map(c => c[1][i])])];
   if (keys.length > 1) out.push(['合計', ...C.map(c => c[2] ? '' : rd(c[1].reduce((a, b) => a + b, 0)))]);
   return csvText(out);
@@ -2076,7 +2109,7 @@ function viewAnalysis(v) {
    <section class="card" style="margin-top:24px"><div class="toolbar" style="justify-content:space-between"><h2 style="margin:0">月度總表</h2><button class="btn ghost sm" id="copyYear">複製為表格</button></div>
    <div class="scroll"><table id="ytab"><thead><tr><th>月份</th><th class="r">總預算</th><th class="r">生活費</th>${cats.map(c => `<th class="r">${esc(c)}</th>`).join('')}<th class="r">固定支出</th><th class="r">家庭基金</th><th class="r">家庭總支出</th><th class="r">盈餘</th><th class="r">Pu 累計</th><th class="r">Liang 存錢</th><th class="r">Pu 存錢</th></tr></thead><tbody>
    ${R.map(r => `<tr><td>${mShort(r.mk)}</td><td class="r num">${yen(S.months[r.mk].budgetTotal)}</td><td class="r num">${yen(r.lifeSpent)}</td>${cats.map(c => `<td class="r num ${r.cat[c].remain < 0 ? 'neg' : ''}">${yen(r.cat[c].spent)}</td>`).join('')}<td class="r num">${yen(r.fixedTotal)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num">${yen(r.hhTotal)}</td><td class="r num ${cls(r.surplus)}">${yen(r.surplus)}</td><td class="r num">${yen(r.puCum)}</td><td class="r num ${cls(r.balance)}">${yen(r.balance)}</td><td class="r num ${cls(r.balanceP)}">${yen(r.balanceP)}</td></tr>`).join('')}
-   </tbody></table></div><p class="note">分類欄紅字＝該月含赤字結轉後超出預算。</p></section>`;
+   </tbody></table></div><p class="note">分類欄紅字＝該月超出預算（2026 年含赤字結轉）。2027 年起，家庭總支出包含高價品折舊與家庭分期。</p></section>`;
   stackBars($('#stackFig'), labels, stackSeries, { values: keys.map(k => +S.months[k].budgetTotal || 0), color: 'var(--ink)' });
   if (ME === 'P') { const t = $('#ytab'); hideCols(t, [t.rows[0].cells.length - 1]); }
   v.querySelectorAll('[data-ay]').forEach(b => b.onclick = () => { S.aYear = b.dataset.ay; render(); });
@@ -2094,7 +2127,8 @@ function personalRows(keys) {
     const dep = L ? r.depPS + r.depHH * r.sL : r.depPu + r.depHH * r.sP;
     const allot = (L ? r.hhAllotShare : r.hhAllotShareP) + (+(L ? m.psAllot : m.psAllotP) || 0);
     const bal = L ? r.balance : r.balanceP, inst = L ? r.instL : r.instP; // bal 已扣折舊、未扣分期
-    return { mk: k, inc, share, self, pfix, dep, allot, bal, inst, net: bal - inst, ytd: L ? r.ytd : r.ytdP, cashBal: inc - share - self - pfix - (r.pers ? (L ? r.psSpent : r.qpsSpent) : 0),
+    const sweep = r.sweep * (L ? r.sL : r.sP);
+    return { mk: k, inc, share, self, pfix, dep, allot, sweep, bal, inst, net: bal - inst, ytd: L ? r.ytd : r.ytdP, cashBal: inc - share - self - pfix - (r.pers ? (L ? r.psSpent : r.qpsSpent) : 0),
       psAllot: +(L ? m.psAllot : m.psAllotP) || 0, psSpent: L ? r.psSpent : r.qpsSpent, psBal: L ? r.psBal : r.qpsBal };
   });
 }
@@ -2117,10 +2151,11 @@ function viewPersonal(v) {
   if (!years.includes(S.pYear)) S.pYear = years.includes(S.cur?.slice(0, 4)) ? S.cur.slice(0, 4) : years.at(-1);
   const yr = S.pYear; const keys = all.filter(k => k.startsWith(yr)); const P = personalRows(keys); const L = ME === 'L'; const who = L ? 'Liang' : 'Pu';
   const sumF = f => P.reduce((s, x) => s + x[f], 0); const n = Math.max(1, P.length);
-  const T = { inc: sumF('inc'), share: sumF('share'), self: sumF('self'), pfix: sumF('pfix'), dep: sumF('dep'), allot: sumF('allot'), bal: sumF('bal'), inst: sumF('inst'), cashBal: sumF('cashBal'), psAllot: sumF('psAllot'), psSpent: sumF('psSpent') };
+  const T = { inc: sumF('inc'), share: sumF('share'), self: sumF('self'), pfix: sumF('pfix'), dep: sumF('dep'), allot: sumF('allot'), sweep: sumF('sweep'), bal: sumF('bal'), inst: sumF('inst'), cashBal: sumF('cashBal'), psAllot: sumF('psAllot'), psSpent: sumF('psSpent') };
   const out = T.inc - T.bal; const rate = x => x.inc ? `${Math.round(x.bal / x.inc * 100)}%` : '—';
   const cur = P.find(x => x.mk === S.cur) || P.at(-1);
-  const comps = [['共同分擔', 'share', 'var(--c2)'], ...(T.self ? [['自付（預算內）', 'self', 'var(--c1)']] : []), ...(L ? [['個人固定支出', 'pfix', 'var(--c4)']] : []), ['折舊', 'dep', 'var(--c5)'], ['基金與個人預算提撥', 'allot', 'var(--c3)']];
+  const comps = [['共同分擔', 'share', 'var(--c2)'], ...(T.self ? [['自付（預算內）', 'self', 'var(--c1)']] : []), ...(L ? [['個人固定支出', 'pfix', 'var(--c4)']] : []), ['折舊', 'dep', 'var(--c5)'], ['基金與個人預算提撥', 'allot', 'var(--c3)'], ...(P.some(x => x.sweep) ? [['生活費結餘轉入基金', 'sweep', 'var(--c6)']] : [])];
+  const figs = comps.filter(([, f]) => f !== 'sweep'); // 圖上把結餘轉入併進提撥
   const PS = persSpend(keys);
   const CB = cashByMonth(keys); const cbOn = CB && CB.some(x => x.delta != null);
   const cbLast = cbOn ? [...CB].reverse().find(x => x.ytd != null) : null;
@@ -2135,7 +2170,7 @@ function viewPersonal(v) {
     ${kpi('年存錢', yen(T.bal), `月平均 ${yen(T.bal / n)}`, T.bal)}
     ${kpi(`${mShort(cur.mk)} 存錢`, yen(cur.bal), `儲蓄率 ${rate(cur)}`, cur.bal)}
    </div>
-   <section class="card"><h2>每月收入與支出結構</h2><div class="fig" id="pStack"><svg></svg></div>${legend([...comps.map(([l, , c]) => [l, c]), ['收入', 'var(--ink)']])}
+   <section class="card"><h2>每月收入與支出結構</h2><div class="fig" id="pStack"><svg></svg></div>${legend([...figs.map(([l, , c]) => [l, c]), ['收入', 'var(--ink)']])}
     <p class="note">長條＝當月個人負擔的支出與提撥；虛線＝收入。虛線高出長條的部分就是當月存下的錢。</p></section>
    <div class="grid g2" style="margin-top:24px;align-items:start">
     <section class="card"><h2>每月存錢與年累計</h2><div class="fig sm" id="pSav"><svg></svg></div>${legend([['每月存錢', 'var(--c6)'], ['扣掉折舊和分期後', 'var(--c3)']])}
@@ -2143,7 +2178,7 @@ function viewPersonal(v) {
      <div class="fig sm" id="pYtd" style="margin-top:16px"><svg></svg></div>${legend([['每月存錢的年累計（不扣分期）', 'var(--slate)']])}</section>
     <section class="card"><h2>${yr} 年拆解</h2><table><thead><tr><th></th><th class="r">金額</th><th class="r">佔收入</th></tr></thead><tbody>
       ${row('收入', T.inc)}${comps.map(([l, f]) => row(l, -T[f])).join('')}${row('存錢', T.bal, true)}</tbody></table>
-      <p class="note">共同分擔＝依收入比例分擔的共同生活費與共同固定支出；提撥＝家庭基金的分擔份＋個人預算。</p></section>
+      <p class="note">共同分擔＝依收入比例分擔的共同生活費與共同固定支出；提撥＝家庭基金的分擔份＋個人預算。${T.sweep ? '生活費結餘轉入基金＝每月結束後轉入的份額，超支由基金補時是正數；上面的圖併在提撥裡。' : ''}</p></section>
    </div>
    <div class="grid g2" style="margin-top:24px;align-items:start">
     <section class="card"><h2>個人支出 ${yen(PS.total)}</h2>${persBars(PS, n)}${reimbLine(keys.at(-1), `到 ${mShort(keys.at(-1))} 底累計`)}<p class="note">家庭以外的全部個人支出，月平均 ${yen(PS.total / n)}；不含報帳與個人固定支出。${keys.some(k => !isNew(k)) ? '舊制「預算外」的類別依店家與品項推測，在明細點開該筆可以改「分析類別」。' : ''}</p></section>
@@ -2162,7 +2197,7 @@ function viewPersonal(v) {
    <tr class="tot"><td>合計</td><td class="r num">${yen(T.inc)}</td>${comps.map(([, f]) => `<td class="r num">${yen(T[f])}</td>`).join('')}<td class="r num ${cls(T.bal)}">${yen(T.bal)}</td><td class="r num">${rate(T)}</td><td></td>${cbOn ? '<td></td>' : ''}</tr>
    </tbody></table></div><p class="note">灰底＝目前選的月份。</p></section>`;
   const labels = keys.map(mShort);
-  stackBars($('#pStack'), labels, comps.map(([name, f, color]) => ({ name, color, values: P.map(x => x[f]) })), { values: P.map(x => x.inc), color: 'var(--ink)', name: '收入' });
+  stackBars($('#pStack'), labels, figs.map(([name, f, color]) => ({ name, color, values: P.map(x => f === 'allot' ? x.allot + x.sweep : x[f]) })), { values: P.map(x => x.inc), color: 'var(--ink)', name: '收入' });
   lineChart($('#pSav'), labels, [{ name: '每月存錢', values: P.map(x => x.bal), color: 'var(--c6)', w: 1.6 }, { name: '扣掉折舊和分期後', values: P.map(x => x.net), color: 'var(--c3)', dash: true, w: 1.8 }], { dots: true });
   lineChart($('#pYtd'), labels, [{ name: '年累計', values: P.map(x => x.ytd), color: 'var(--slate)', end: true }], { dots: true });
   if (cbOn) { let acc = 0; lineChart($('#pCash'), labels, [{ name: '帳面存錢', values: P.map(x => x.ytd), color: 'var(--slate)', end: true }, { name: '現金結餘', values: P.map(x => acc += x.cashBal), color: 'var(--c3)', end: true }, { name: '存款實際增減', values: CB.map(x => x.ytd), color: 'var(--c6)', end: true }], { dots: true }); }
@@ -2205,7 +2240,7 @@ function viewMonth(v) {
     ${num('lifeTotal', '生活費預算', lifeT, '＝ 共同固定支出 ＋ 可支配預算')}
     ${num('lifeSpend', '可支配預算', spendB, `＝ 生活費 − 共同固定支出 ${yen(fixedSum)}`)}
     ${num('hhAllot', '家庭基金', m.hhAllot, '另外存起來，不算進生活費')}</div></section>
-   <section class="card" style="margin-top:20px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">可支配細部預算</h2><span class="note" id="catSum"></span></div><p class="note" style="margin:-4px 0 8px">預算編在主分類；子分類（${esc(cats.filter(c => subsOf(c).length).map(c => c + '：' + subsOf(c).join('、')).join('；'))}）共用主分類的預算。</p>
+   <section class="card" style="margin-top:20px"><div class="toolbar" style="justify-content:space-between;margin:0 0 8px"><h2 style="margin:0">可支配細部預算</h2><span class="note" id="catSum"></span></div><p class="note" style="margin:-4px 0 8px">預算編在主分類；子分類（${esc(cats.filter(c => subsOf(c).length).map(c => c + '：' + subsOf(c).join('、')).join('；'))}）共用主分類的預算。${r.pers && r.setAside ? `本月的高價品折舊 ${yen(r.depHH)}、家庭分期 ${yen(r.instRepay)} 會從可支配預算扣，實際可花 ${yen(r.lifeAvail - r.setAside)}。` : ''}</p>
     <div class="grid g4">${cats.map(c => `<label class="field"><span><span class="sw" style="background:${catColor(c)}"></span>${esc(c)}${r.cat[c].deficit ? ` <span class="neg">（結轉 ${yen(r.cat[c].deficit)}）</span>` : ''}</span><input class="inp num" data-cat="${esc(c)}" inputmode="decimal" ${mAttr(m.cats[c] || 0)}></label>`).join('')}</div></section>
    <section class="card" style="margin-top:20px"><h2>收入與個人提撥</h2><div class="grid g4">${num('incL', 'Liang 收入', m.incL)}${num('incP', 'Pu 收入', m.incP, `分攤 ${(r.sL * 100).toFixed(1)} : ${(r.sP * 100).toFixed(1)}`)}${ME === 'L' ? num('psAllot', isNew(mk) ? '個人預算' : '個人預算外提撥', m.psAllot, persHint(mk)) : num('psAllotP', isNew(mk) ? '個人預算' : '個人預算外提撥', m.psAllotP, persHint(mk))}${num('repay', 'Pu 本月償還', m.repay)}</div></section>
    <div class="grid g2" style="margin-top:20px;align-items:start">
@@ -2266,10 +2301,10 @@ function budgetBlock(m, r, patch) {
 // ================= split =================
 function viewSplit(v) {
   const keys = monthKeys(); const R = keys.map(k => RES[k]); const last = R.at(-1);
-  v.innerHTML = `<h1>Pu 目前應付 Liang ${yen(last?.puCum)}</h1><p class="lede">每月：Pu 應補 ＝（共同支出總額 × Pu 比例 − Pu 已付）＋（固定支出同理）＋ 共同報帳（兩人平分）＋ 家庭分期（依收入比例），減去償還、加上代墊，逐月累計。期初 ${yen(settings().opening.pu)}。</p>
+  v.innerHTML = `<h1>Pu 目前應付 Liang ${yen(last?.puCum)}</h1><p class="lede">每月：Pu 應補 ＝（共同支出總額 × Pu 比例 − Pu 已付）＋（固定支出同理）＋ 共同報帳（兩人平分）＋ 家庭分期與高價品（依收入比例），減去償還、加上代墊，逐月累計。期初 ${yen(settings().opening.pu)}。</p>
    <div class="fig sm" id="splitFig"><svg></svg></div>${legend([['Pu 應付累計', 'var(--c3)']])}
-   <div class="scroll" style="margin-top:16px"><table><thead><tr><th>月份</th><th class="r">比例 L:P</th><th class="r">Liang 先付</th><th class="r">Pu 先付</th><th class="r">生活費應補</th><th class="r">固定支出應補</th><th class="r">共同報帳應補</th><th class="r">家庭分期應補</th><th class="r">償還</th><th class="r">代墊</th><th class="r">累計</th></tr></thead><tbody>
-   ${R.map(r => `<tr><td><button class="icon" style="width:auto;color:inherit" data-month="${r.mk}">${mShort(r.mk)}</button></td><td class="r num">${Math.round(r.sL * 100)}:${Math.round(r.sP * 100)}</td><td class="r num">${yen(r.paidL)}</td><td class="r num">${yen(r.paidP)}</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td><td class="r num">${yen(r.fixedShareP)}</td><td class="r num ${cls(r.rbShareP)}">${r.rbShareP ? yen(r.rbShareP) : ''}</td><td class="r num">${r.instShareP ? yen(r.instShareP) : ''}</td><td class="r num">${yen(-(S.months[r.mk].repay || 0))}</td><td class="r num">${yen(r.advSum)}</td><td class="r num"><b>${yen(r.puCum)}</b></td></tr>`).join('')}
+   <div class="scroll" style="margin-top:16px"><table><thead><tr><th>月份</th><th class="r">比例 L:P</th><th class="r">Liang 先付</th><th class="r">Pu 先付</th><th class="r">生活費應補</th><th class="r">固定支出應補</th><th class="r">共同報帳應補</th><th class="r">分期與高價品應補</th><th class="r">償還</th><th class="r">代墊</th><th class="r">累計</th></tr></thead><tbody>
+   ${R.map(r => `<tr><td><button class="icon" style="width:auto;color:inherit" data-month="${r.mk}">${mShort(r.mk)}</button></td><td class="r num">${Math.round(r.sL * 100)}:${Math.round(r.sP * 100)}</td><td class="r num">${yen(r.paidL)}</td><td class="r num">${yen(r.paidP)}</td><td class="r num ${cls(r.lifeShareP)}">${yen(r.lifeShareP)}</td><td class="r num">${yen(r.fixedShareP)}</td><td class="r num ${cls(r.rbShareP)}">${r.rbShareP ? yen(r.rbShareP) : ''}</td><td class="r num">${r.instShareP + r.assetShareP ? yen(r.instShareP + r.assetShareP) : ''}</td><td class="r num">${yen(-(S.months[r.mk].repay || 0))}</td><td class="r num">${yen(r.advSum)}</td><td class="r num"><b>${yen(r.puCum)}</b></td></tr>`).join('')}
    </tbody></table></div>
    <div class="panel" style="margin-top:20px;max-width:520px;display:grid;gap:10px"><h3>記錄 Pu 還款（${mLabel(S.cur)}）</h3><div class="toolbar"><input class="inp num" id="repayAmt" inputmode="decimal" ${mAttr('')} placeholder="${esc(symOf(BASE()).trim())} 金額" style="flex:1"><button class="btn pri" id="repayBtn">加到本月償還</button></div><p class="note">本月目前已記償還 ${yen(S.months[S.cur]?.repay || 0)}。</p></div>`;
   lineChart($('#splitFig'), keys.map(mShort), [{ name: 'Pu 應付累計', values: R.map(r => r.puCum), color: 'var(--c3)', end: true }], { dots: true });
@@ -2282,18 +2317,19 @@ function viewFunds(v) {
   const keys = monthKeys(); const R = keys.map(k => RES[k]); const last = R.at(-1);
   if (!last) { v.innerHTML = '<h1>家庭基金</h1><p class="lede">還沒有資料。</p>'; return; }
   const yr = (S.cur || keys.at(-1)).slice(0, 4); const yk = keys.filter(k => k.startsWith(yr)); const Y = yk.map(k => RES[k]); const n = Math.max(1, yk.length);
-  const al = yk.reduce((s, k) => s + (+S.months[k].hhAllot || 0), 0), sp = Y.reduce((s, r) => s + r.hhSpent, 0);
+  const al = yk.reduce((s, k) => s + (+S.months[k].hhAllot || 0), 0), sp = Y.reduce((s, r) => s + r.hhSpent, 0), sw = Y.reduce((s, r) => s + r.sweep, 0), sc = Y.reduce((s, r) => s + r.scrapHH, 0);
+  const nw = R.some(r => r.pers), nwY = isNew(yr + '-12'), now = RES[mkOf(todayStr())];
   const rows = yk.flatMap(k => (S.months[k].tx || []).filter(t => t.c === '預算外' && isShared(t)).map(t => ({ ...t, mk: k })));
   const cats = {}; for (const t of rows) { const q = persCat(t); const x = cats[q.c] = cats[q.c] || { a: 0, subs: {} }; x.a += t.a; if (q.sc) x.subs[q.sc] = (x.subs[q.sc] || 0) + t.a; }
   const C = { total: sp, list: Object.entries(cats).sort((a, b) => b[1].a - a[1].a) }; const top = [...rows].sort((a, b) => b.a - a.a).slice(0, 10);
-  v.innerHTML = `<h1>家庭基金目前 ${yen(last.hhBal)}</h1><p class="lede">每月另外存起來、用在生活費以外的共同支出（記帳時選「家庭基金」；2026 年是分類「預算外」）。</p>
-   <div class="grid g4" style="margin-bottom:24px">${kpi(`${yr} 年提撥`, yen(al), `月平均 ${yen(al / n)}`)}${kpi(`${yr} 年支出`, yen(sp), `月平均 ${yen(sp / n)}`)}${kpi('提撥 − 支出', yen(al - sp, true), al - sp < 0 ? '花的比存的多' : '存的比花的多', al - sp)}${kpi('目前餘額', yen(last.hhBal), `到 ${mShort(last.mk)} 底`, last.hhBal)}</div>
+  v.innerHTML = `<h1>家庭基金目前 ${yen(last.hhBal)}</h1><p class="lede">每月另外存起來、用在生活費以外的共同支出（記帳時選「家庭基金」；2026 年是分類「預算外」）。${nw ? '錢還在兩人各自的帳戶裡，這裡記的是一起預留了多少；提撥、結餘和報廢都依收入比例分。' : ''}${now && now.sweepable ? `本月生活費目前${now.lifeRemain >= 0 ? `剩 ${yen(now.lifeRemain)}，月份結束後轉入` : `超支 ${yen(-now.lifeRemain)}，月份結束時由基金補`}。` : ''}</p>
+   <div class="grid g4" style="margin-bottom:24px">${kpi(`${yr} 年提撥`, yen(al), `月平均 ${yen(al / n)}`)}${kpi(`${yr} 年支出`, yen(sp), `月平均 ${yen(sp / n)}`)}${nwY ? kpi('生活費結餘轉入', yen(sw, true), `已結束的月份${sc ? ` · 報廢扣 ${yen(sc)}` : ''}`, sw) : kpi('提撥 − 支出', yen(al - sp, true), al - sp < 0 ? '花的比存的多' : '存的比花的多', al - sp)}${kpi('目前餘額', yen(last.hhBal), `到 ${mShort(last.mk)} 底`, last.hhBal)}</div>
    <section class="card"><h2>餘額變化</h2><div class="fig sm" id="fundFig"><svg></svg></div>${legend([['月底餘額', 'var(--c6)'], ['當月支出', 'var(--slate)']])}</section>
    <div class="grid g2" style="margin-top:24px;align-items:start">
     <section class="card"><h2>${yr} 年花在哪裡</h2>${C.list.length ? persBars(C, n) : '<p class="mute">沒有家庭基金支出</p>'}<p class="note">${isNew(yr + '-12') ? '這裡的類別是記帳時選的，只表示花在哪裡，全部都從家庭基金扣。' : '類別依店家與品項推測，認不出來的列為「未分類」；點「最大的 10 筆」或明細裡的紀錄，可以改「分析類別」。'}</p></section>
     <section class="card"><h2>${yr} 年最大的 10 筆</h2><ul class="recent" id="fundTop">${top.map(t => `<li data-edit="${esc(t.mk)}|${esc(t.id)}" style="cursor:pointer"><span class="sw" style="background:${catColor(persCat(t).c)}"></span><span>${esc(noteOf(t) || '（無備註）')}<br><span class="mute" style="font-size:12px">${esc(t.d)} · ${esc(catLabel(persCat(t)))}</span></span><span class="pill ${esc(t.p)}">${esc(txPayer(t))}</span><span class="num amt">${yen(t.a)}</span></li>`).join('') || '<li class="mute">沒有紀錄</li>'}</ul></section></div>
-   <section class="card" style="margin-top:24px"><h2>每月明細</h2><div class="scroll"><table id="fundTab"><thead><tr><th>月份</th><th class="r">提撥</th><th class="r">支出</th><th class="r">增減</th><th class="r">月底餘額</th></tr></thead><tbody>
-   ${R.map(r => { const a = +S.months[r.mk].hhAllot || 0; return `<tr><td>${mLabel(r.mk)}</td><td class="r num">${yen(a)}</td><td class="r num">${yen(r.hhSpent)}</td><td class="r num ${cls(a - r.hhSpent)}">${yen(a - r.hhSpent, true)}</td><td class="r num ${cls(r.hhBal)}"><b>${yen(r.hhBal)}</b></td></tr>`; }).join('')}
+   <section class="card" style="margin-top:24px"><h2>每月明細</h2><div class="scroll"><table id="fundTab"><thead><tr><th>月份</th><th class="r">提撥</th><th class="r">支出</th>${nw ? '<th class="r">結餘轉入</th><th class="r">報廢</th>' : ''}<th class="r">增減</th><th class="r">月底餘額</th></tr></thead><tbody>
+   ${R.map(r => { const a = +S.months[r.mk].hhAllot || 0, df = a - r.hhSpent + r.sweep - r.scrapHH; return `<tr><td>${mLabel(r.mk)}</td><td class="r num">${yen(a)}</td><td class="r num">${yen(r.hhSpent)}</td>${nw ? `<td class="r num ${cls(r.sweep)}">${r.sweep ? yen(r.sweep, true) : r.sweepable && !r.closed ? '<span class="mute">月底</span>' : ''}</td><td class="r num">${r.scrapHH ? yen(-r.scrapHH) : ''}</td>` : ''}<td class="r num ${cls(df)}">${yen(df, true)}</td><td class="r num ${cls(r.hhBal)}"><b>${yen(r.hhBal)}</b></td></tr>`; }).join('')}
    </tbody></table></div><p class="note">期初餘額 ${yen(settings().opening?.hh)}，在「設定」修改。每月提撥在「預算與固定支出」修改。</p></section>`;
   lineChart($('#fundFig'), keys.map(mShort), [{ name: '當月支出', values: R.map(r => r.hhSpent), color: 'var(--slate)', w: 1.6 }, { name: '月底餘額', values: R.map(r => r.hhBal), color: 'var(--c6)', end: true }], { dots: true });
   v.querySelectorAll('#fundTop [data-edit]').forEach(li => li.onclick = () => { const [mk, id] = li.dataset.edit.split('|'); editTxModal(mk, id); });
@@ -2302,34 +2338,65 @@ function viewFunds(v) {
 // ================= assets =================
 function viewAssets(v) {
   const A = S.meta.assets || (S.meta.assets = { assets: [], inst: [], inflation: 0.03, bn: baseLog().length });
-  const now = new Date(); const curEnd = ENGINE.eom(mkOf(todayStr()));
+  const now = new Date(); const cm = mkOf(todayStr()), curEnd = ENGINE.eom(cm), NW = isNew(cm), infl = A.inflation ?? 0.03;
   // 每個人只看到家庭與自己的資產／分期（Liang 的個人資產 owner＝「個人」）
   const mineA = ME === 'P' ? 'Pu' : '個人', mineI = ME === 'P' ? 'Pu' : 'Liang';
   const aOwn = ME === 'P' ? [['家庭', '家庭'], ['Pu', 'Pu']] : [['個人', 'Liang'], ['家庭', '家庭']];
   const iOwn = ME === 'P' ? [['家庭', '家庭'], ['Pu', 'Pu']] : [['家庭', '家庭'], ['Liang', 'Liang']];
-  const aRows = A.assets.map((a, i) => ({ a, i })).filter(({ a }) => [mineA, '家庭'].includes(a.owner || '個人')).map(({ a, i }) => { const mon = ENGINE.assetMonthly(a, A.inflation ?? 0.03); const due = a.d ? ENGINE.addMonths(a.d, a.m) : null; const el = a.d ? Math.max(0, (now.getFullYear() - ENGINE.pdate(a.d).getFullYear()) * 12 + now.getMonth() - ENGINE.pdate(a.d).getMonth()) : 0; const rem = due && due > now ? Math.max(0, a.a - a.a / a.m * el) : 0; return { a, i, mon, due, rem, active: ENGINE.activeAt(a.d, a.m, curEnd) }; });
+  const isHH = a => (a.owner || '個人') === '家庭';
+  const aRows = A.assets.map((a, i) => ({ a, i })).filter(({ a }) => [mineA, '家庭'].includes(a.owner || '個人')).map(({ a, i }) => {
+    const cur = ENGINE.depOf(a, cm, infl, BASE()), rem = a.x ? 0 : ENGINE.remOf(a, cm, BASE()), done = !a.x && !!a.d && rem <= 0;
+    return { a, i, cur, rem, done, mon: NW || isNew(a.d || cm) ? ENGINE.depBase(a, BASE()) : ENGINE.assetMonthly(a, infl), due: a.d ? ENGINE.depEnd(a) : null }; });
   const iRows = A.inst.map((x, i) => ({ x, i })).filter(({ x }) => [mineI, '家庭'].includes(x.owner || '家庭')).map(({ x, i }) => { const mon = ENGINE.perMonth(x, BASE()); const due = x.d ? ENGINE.addMonths(x.d, x.m) : null; const left = due && due > now ? Math.ceil((due - now) / 864e5 / 30) : 0; return { x, i, mon, due, left, active: ENGINE.activeAt(x.d, x.m, curEnd) }; });
   const fmtD = d => d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}` : '—';
-  const r = RES[mkOf(todayStr())] || RES[monthKeys().slice(-1)[0]]; const share = r ? (ME === 'P' ? r.sP : r.sL) : 0.5;
-  const totRem = aRows.reduce((s, x) => s + x.rem, 0), totMon = aRows.filter(x => x.active).reduce((s, x) => s + x.mon, 0);
-  const myDep = aRows.filter(x => x.active).reduce((s, x) => s + x.mon * ((x.a.owner || '個人') === '家庭' ? share : 1), 0);
+  const r = RES[cm] || RES[monthKeys().slice(-1)[0]]; const share = r ? (ME === 'P' ? r.sP : r.sL) : 0.5;
+  const totRem = aRows.reduce((s, x) => s + x.rem, 0), totMon = aRows.reduce((s, x) => s + x.cur, 0);
+  const hhDep = aRows.filter(x => isHH(x.a)).reduce((s, x) => s + x.cur, 0);
+  const myDep = aRows.reduce((s, x) => s + x.cur * (isHH(x.a) ? share : 1), 0);
   const hhInst = iRows.filter(x => x.active && (x.x.owner || '家庭') === '家庭').reduce((s, x) => s + x.mon, 0);
   const myInst = iRows.filter(x => x.active).reduce((s, x) => s + x.mon * ((x.x.owner || '家庭') === '家庭' ? share : 1), 0);
   const instLeft = iRows.reduce((s, x) => s + x.mon * x.left, 0);
   const sel = (f, val, opts) => `<select class="cell" data-f="${f}">${opts.map(([k, t]) => `<option value="${esc(k)}" ${k === val ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  v.innerHTML = `<h1>資產現值 ${yen(totRem)}，本月折舊 ${yen(totMon)}</h1><p class="lede">我負擔的折舊每月 ${yen(myDep)}、分期每月 ${yen(myInst)}（家庭項目依收入比例 ${Math.round(share * 100)}% 計）。折舊每月 ＝ 初始價值 ÷ 耐用月數 × 通膨係數（(1+${((A.inflation ?? .03) * 100).toFixed(1)}%)^整年數）。個人資產計入自己的收支；家庭資產從家庭預算扣除，並依收入比例算進兩人的收支。</p>
-   <section class="card"><h2>折舊資產</h2><div class="scroll"><table class="as"><thead><tr><th>品項</th><th class="r">初始價值</th><th class="r">耐用月數</th><th>購買日期</th><th>歸屬</th><th>備註</th><th class="r">每月折舊</th><th>到期</th><th class="r">剩餘價值</th><th></th></tr></thead><tbody>
-   ${aRows.map(x => `<tr data-i="${x.i}"><td><input class="cell" data-f="n" value="${esc(x.a.n)}"></td><td style="width:120px"><input class="cell r" data-f="a" inputmode="decimal" ${mAttr(x.a.a)}></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(x.a.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(x.a.d || '')}"></td><td style="width:90px">${sel('owner', x.a.owner || '個人', aOwn)}</td><td><input class="cell" data-f="note" value="${esc(x.a.note || '')}"></td><td class="r num">${yen(x.mon)}</td><td class="num">${fmtD(x.due)}</td><td class="r num">${yen(x.rem)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
-   </tbody></table></div><div class="toolbar" style="margin-top:8px"><button class="btn ghost sm" id="addAs">＋ 新增資產</button><label class="field" style="flex-direction:row;display:flex;align-items:center;gap:8px;margin-left:auto">年通膨率 %<input class="inp num" id="infl" style="width:90px" inputmode="decimal" value="${esc(((A.inflation ?? .03) * 100).toFixed(1))}"></label></div></section>
-   <section class="card" style="margin-top:24px"><h2>分期付款</h2><p class="note" style="margin-top:0">家庭分期每月 ${yen(hhInst)}：從家庭可支配預算扣除，並依收入比例由兩人負擔；付款人以外的那一位應補的份額會算進「分攤結算」。剩餘負擔合計 ${yen(instLeft)}。</p><div class="scroll"><table class="in"><thead><tr><th>品項</th><th>類別</th><th>歸屬</th><th>付款人</th><th class="r">花費</th><th class="r">分擔月數</th><th>購買日期</th><th class="r">每月負擔</th><th>到期</th><th class="r">剩餘月數</th><th class="r">剩餘負擔</th><th></th></tr></thead><tbody>
-   ${iRows.map(x => { const hh = (x.x.owner || '家庭') === '家庭'; return `<tr data-i="${x.i}"><td><input class="cell" data-f="n" value="${esc(x.x.n)}"></td><td style="width:90px"><input class="cell" data-f="cat" value="${esc(x.x.cat || '')}"></td><td style="width:90px">${sel('owner', x.x.owner || '家庭', iOwn)}</td><td style="width:90px">${hh ? sel('p', x.x.p || 'L', [['L', 'Liang'], ['P', 'Pu']]) : '<span class="mute">—</span>'}</td><td style="width:110px"><input class="cell r" data-f="a" inputmode="decimal" ${mAttr(x.x.a)}></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(x.x.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(x.x.d || '')}"></td><td class="r num">${yen(x.mon)}</td><td class="num">${fmtD(x.due)}</td><td class="r num">${x.left}</td><td class="r num">${yen(x.mon * x.left)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`; }).join('')}
+  const owe = a => { const q = a.d && RES[a.d.slice(0, 7)]; if (!q || !(+a.a) || !a.p) return ''; return `<span class="note" style="display:block">${a.p === 'L' ? `Pu 應付 ${yen(a.a * q.sP)}` : `Liang 應付 ${yen(a.a * q.sL)}`}</span>`; };
+  const payCell = a => !isHH(a) ? '<span class="mute">—</span>' : a.d && isNew(a.d) ? sel('p', a.p || '', [['L', 'Liang'], ['P', 'Pu'], ['', '不計應付']]) + owe(a) : '<span class="mute">不計應付</span>';
+  const act = x => x.a.x ? `<span class="note" style="white-space:nowrap">${esc(x.a.x)} 報廢<br>基金扣 ${yen(ENGINE.scrapOf(x.a, BASE()))}</span> <button class="btn ghost sm" data-unscrap>取消</button>`
+    : isHH(x.a) && NW && x.rem > 0 && x.a.d <= todayStr() ? '<button class="btn ghost sm" data-scrap>報廢</button>' : '';
+  v.innerHTML = `<h1>資產現值 ${yen(totRem)}，本月折舊 ${yen(totMon)}</h1><p class="lede">我負擔的折舊每月 ${yen(myDep)}、分期每月 ${yen(myInst)}（家庭項目依收入比例 ${Math.round(share * 100)}% 計）。${NW && r ? `家庭的折舊 ${yen(hhDep)}＋分期 ${yen(hhInst)} 從本月可支配預算 ${yen(r.lifeAvail)} 扣，可花 ${yen(r.lifeAvail - hhDep - hhInst)}。` : ''}</p>
+   <section class="card"><h2>折舊資產</h2><div class="scroll"><table class="as"><thead><tr><th>品項</th><th class="r">價格</th><th class="r">使用月數</th><th>購買日期</th><th>歸屬</th><th>付款人</th><th>備註</th><th class="r">每月折舊</th><th>到期</th><th class="r">剩餘價值</th><th></th><th></th></tr></thead><tbody>
+   ${aRows.map(x => `<tr data-i="${x.i}"><td style="min-width:110px"><input class="cell" data-f="n" value="${esc(x.a.n)}"></td><td style="width:120px;min-width:100px"><input class="cell r" data-f="a" inputmode="decimal" ${mAttr(x.a.a)}></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(x.a.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(x.a.d || '')}"></td><td style="width:90px;min-width:84px">${sel('owner', x.a.owner || '個人', aOwn)}</td><td style="min-width:110px">${payCell(x.a)}</td><td><input class="cell" data-f="note" value="${esc(x.a.note || '')}"></td><td class="r num">${yen(x.mon)}</td><td class="num">${x.a.x ? '—' : fmtD(x.due)}</td><td class="r num">${x.done ? '<span class="mute">已折舊完</span>' : yen(x.rem)}</td><td style="white-space:nowrap">${act(x)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`).join('')}
+   </tbody></table></div><div class="toolbar" style="margin-top:8px"><button class="btn ghost sm" id="addAs">＋ 新增資產</button>${NW ? '' : `<label class="field" style="flex-direction:row;display:flex;align-items:center;gap:8px;margin-left:auto">年通膨率 %（只用於 2026 年）<input class="inp num" id="infl" style="width:90px" inputmode="decimal" value="${esc((infl * 100).toFixed(1))}"></label>`}</div>
+   <div class="note" style="margin-top:12px">${NW ? '' : '<p><b>2027 年 1 月起的規則：</b></p>'}
+    <p>每月折舊 ＝ 價格 ÷ 使用月數，從購買的下個月開始扣，零頭在最後一個月補齊；到期後不再扣。家庭資產的折舊從生活費剩餘扣。</p>
+    <p>購買不算支出：家庭資產選了付款人，就依購買當月的收入比例，把另一人的份額加進「Pu 應付累計」。用分期買的請選「不計應付」，並在下面新增分期，份額會每月計算。</p>
+    <p>中途壞掉請按「報廢」（家庭資產）：剩餘價值由家庭基金扣，不產生 Pu 應付。「✕」是刪除輸入錯誤的項目，過去的折舊與應付也會一起消失。</p></div></section>
+   <section class="card" style="margin-top:24px"><h2>分期付款</h2><p class="note" style="margin-top:0">家庭分期每月 ${yen(hhInst)}：${NW ? '' : '2027 年 1 月起'}從生活費剩餘扣，並依收入比例由兩人負擔；付款人以外的那一位應補的份額會算進「Pu 應付累計」。剩餘負擔合計 ${yen(instLeft)}。</p><div class="scroll"><table class="in"><thead><tr><th>品項</th><th>類別</th><th>歸屬</th><th>付款人</th><th class="r">花費</th><th class="r">分擔月數</th><th>購買日期</th><th class="r">每月負擔</th><th>到期</th><th class="r">剩餘月數</th><th class="r">剩餘負擔</th><th></th></tr></thead><tbody>
+   ${iRows.map(x => { const hh = (x.x.owner || '家庭') === '家庭'; return `<tr data-i="${x.i}"><td style="min-width:110px"><input class="cell" data-f="n" value="${esc(x.x.n)}"></td><td style="width:90px"><input class="cell" data-f="cat" value="${esc(x.x.cat || '')}"></td><td style="width:90px">${sel('owner', x.x.owner || '家庭', iOwn)}</td><td style="width:90px">${hh ? sel('p', x.x.p || 'L', [['L', 'Liang'], ['P', 'Pu']]) : '<span class="mute">—</span>'}</td><td style="width:110px;min-width:96px"><input class="cell r" data-f="a" inputmode="decimal" ${mAttr(x.x.a)}></td><td style="width:90px"><input class="cell r" data-f="m" inputmode="numeric" value="${esc(x.x.m)}"></td><td style="width:150px"><input class="cell" type="date" data-f="d" value="${esc(x.x.d || '')}"></td><td class="r num">${yen(x.mon)}</td><td class="num">${fmtD(x.due)}</td><td class="r num">${x.left}</td><td class="r num">${yen(x.mon * x.left)}</td><td><button class="icon" data-rm aria-label="刪除">✕</button></td></tr>`; }).join('')}
    </tbody></table></div><button class="btn ghost sm" id="addIn" style="margin-top:8px">＋ 新增分期</button></section>`;
   const ch = () => { touchMeta('assets'); };
-  const bindT = (sel, arr, numF) => { const t = v.querySelector(sel); t.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; const i = +el.closest('tr').dataset.i; const f = el.dataset.f; arr[i][f] = numF.includes(f) ? (f === 'm' ? Math.max(1, parseInt(el.value) || 1) : evalExpr(el.value)) : el.value; ch(); render(); }); t.addEventListener('click', e => { if (e.target.closest('[data-rm]')) { arr.splice(+e.target.closest('tr').dataset.i, 1); ch(); render(); } }); };
-  bindT('table.as', A.assets, ['a', 'm']); bindT('table.in', A.inst, ['a', 'm']);
-  $('#addAs').onclick = () => { A.assets.push({ id: uid(), n: '', a: 0, m: 48, d: todayStr(), note: '', owner: mineA }); ch(); render(); };
+  // 購買與報廢記在當月；那個月還沒建立就先建立，金額才不會漏算
+  const needMonth = d => { const k = d && mkOf(d); if (k && isNew(k) && k <= cm && !S.months[k]) { ensureMonth(k); touchMonth(k); } };
+  const bindT = (sel, arr, numF, rm) => { const t = v.querySelector(sel); t.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; const i = +el.closest('tr').dataset.i; const f = el.dataset.f; arr[i][f] = numF.includes(f) ? (f === 'm' ? Math.max(1, parseInt(el.value) || 1) : evalExpr(el.value)) : el.value; if (rm && isHH(arr[i])) needMonth(arr[i].d); ch(); render(); }); t.addEventListener('click', e => { if (e.target.closest('[data-rm]')) { const x = arr[+e.target.closest('tr').dataset.i]; const go = () => { const i = arr.indexOf(x); if (i >= 0) arr.splice(i, 1); ch(); render(); }; rm ? rm(x, go) : go(); } }); };
+  bindT('table.as', A.assets, ['a', 'm'], (a, go) => isHH(a) && +a.a && a.d && isNew(cm) ? ask(`刪除「${esc(a.n || '未命名')}」？`, '過去月份的折舊、Pu 應付和報廢紀錄會一起消失，之前的餘額會重新計算。東西壞掉或丟掉，請改用「報廢」。', '刪除', go, true) : go());
+  bindT('table.in', A.inst, ['a', 'm']);
+  $('#addAs').onclick = () => { A.assets.push({ id: uid(), n: '', a: 0, m: 48, d: todayStr(), note: '', owner: mineA, p: ME === 'P' ? 'P' : 'L' }); ch(); render(); };
   $('#addIn').onclick = () => { A.inst.push({ id: uid(), n: '', cat: '', a: 0, m: 12, d: todayStr(), owner: '家庭', p: ME === 'P' ? 'P' : 'L' }); ch(); render(); };
-  $('#infl').onchange = e => { A.inflation = (parseFloat(e.target.value) || 0) / 100; ch(); render(); };
+  const inf = $('#infl'); if (inf) inf.onchange = e => { A.inflation = (parseFloat(e.target.value) || 0) / 100; ch(); render(); };
+  v.querySelectorAll('[data-scrap]').forEach(b => b.onclick = () => scrapModal(A.assets[+b.closest('tr').dataset.i], needMonth, () => { ch(); render(); }));
+  v.querySelectorAll('[data-unscrap]').forEach(b => b.onclick = () => { delete A.assets[+b.closest('tr').dataset.i].x; ch(); toast('已取消報廢'); render(); });
+}
+function scrapModal(a, needMonth, done) { // 報廢：選日期，預覽家庭基金扣多少
+  const lo = a.d > '2027-01-01' ? a.d : '2027-01-01', hi = todayStr();
+  modal(`<h2>報廢「${esc(a.n || '未命名')}」</h2><label class="field">報廢日期<input class="inp" type="date" id="scD" value="${hi}" min="${lo}" max="${hi}"></label><div class="panel" id="scInfo" style="margin-top:12px"></div>
+   <p class="note">報廢當月的折舊照扣，下個月起停止。賣掉的收入和回收處理費請另外記帳。</p>
+   <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>取消</button><button class="btn pri" id="scGo">報廢</button></div>`, b => {
+    const el = b.querySelector('#scD'), go = b.querySelector('#scGo');
+    const upd = () => { const ok = el.value >= lo && el.value <= hi; go.disabled = !ok; go.style.opacity = ok ? 1 : .4;
+      if (!ok) { b.querySelector('#scInfo').textContent = `日期要在 ${lo} 到 ${hi} 之間。`; return; }
+      const k = mkOf(el.value), rem = ENGINE.remOf(a, k, BASE()), q = RES[k] || RES[monthKeys().at(-1)] || { sL: .5, sP: .5 };
+      b.querySelector('#scInfo').innerHTML = `剩餘價值 <b class="num">${yen(rem)}</b> 由家庭基金扣（Liang ${yen(rem * q.sL)}、Pu ${yen(rem * q.sP)}），不產生 Pu 應付。`; };
+    el.oninput = el.onchange = upd; upd();
+    go.onclick = () => { a.x = el.value; needMonth(a.x); closeModal(); done(); toast('已報廢'); };
+  });
 }
 
 // ================= cash =================
@@ -2610,7 +2677,7 @@ async function syncAll(what = '重置') { // 回傳問題說明；空字串＝�
   await syncIdle(); await syncNow(); await syncIdle();
   if (SY.err) return '同步失敗：' + SY.err; if (pendingCount()) return `還有 ${pendingCount()} 份資料沒同步完，請稍後再試`; return '';
 }
-function resetData(keep, opt) { // keep：要保留的專案 id；opt：budget／assets／bal 是否沿用。只算出新資料，不寫入
+function resetData(keep, opt) { // keep：要保留的專案 id；opt：budget／assets／bal／pu 是否沿用。只算出新資料，不寫入
   const old = monthKeys().filter(k => k < RST_FROM), last = RES[old.at(-1)] || {}; const months = {}; const inKeep = t => !!t.pj && keep.has(t.pj);
   const blank = { budgetTotal: 0, cats: Object.fromEntries(settings().lifeCats.map(c => [c, 0])), fixed: [], personalFixed: [], hhAllot: 0, psAllot: 0, psAllotP: 0, incL: 0, incP: 0, repay: 0, advances: [], retain: 0, lifeTotal: 0, bv3: 1, bn: baseLog().length };
   for (const k of old) { const m = S.months[k]; const tx = (m.tx || []).filter(inKeep); if (tx.length) months[k] = { ...clone(blank), tx: clone(tx), del: [], rst: { sL: RES[k]?.sL ?? 0.5 } }; }
@@ -2621,7 +2688,7 @@ function resetData(keep, opt) { // keep：要保留的專案 id；opt：budget�
   const proj = { ...(S.meta.proj || {}), list: clone(projList().filter(p => keep.has(p.id))) };
   const reimb = S.meta.reimb ? { ...S.meta.reimb, events: clone((S.meta.reimb.events || []).filter(e => keep.has(e.id))) } : null;
   const assets = opt.assets ? S.meta.assets : { assets: [], inst: [], inflation: S.meta.assets?.inflation ?? 0.03, bn: baseLog().length };
-  const b = opt.bal ? last : {}; const st = clone(settings()); st.opening = { hh: b.hhBal || 0, ps: b.psBal || 0, psq: b.qpsBal || 0, jr: 0, pr: 0, prq: 0, pu: 0 };
+  const b = { ...(opt.bal ? last : {}), puCum: opt.pu ? last.puCum : 0 }; const st = clone(settings()); st.opening = { hh: b.hhBal || 0, ps: b.psBal || 0, psq: b.qpsBal || 0, jr: 0, pr: 0, prq: 0, pu: 0 };
   // Pu 應付累計要從 0（或原餘額）開始：先抵掉保留的報帳在年底前已算進去的分攤，之後入帳才會正確平分
   const joint = new Set(proj.list.filter(p => p.type === 'r' && p.joint).map(p => p.id));
   const om = Object.fromEntries(Object.entries(months).filter(([k]) => k < RST_FROM)); const pre = Object.values(ENGINE.compute(om, st, assets, new Date(), joint)).at(-1);
@@ -2643,14 +2710,15 @@ async function resetModal() {
    ${un.n - un.nw > 0 ? `<p class="note"><b>未指定專案的報帳 ${un.n - un.nw} 筆會刪除。</b>要留下的，請先到「專案與報帳」把它加入要保留的專案。</p>` : ''}
    <h3 style="margin-top:16px">要不要沿用</h3>
    ${chk('id="roB"', true, '預算、收入與固定支出設定', '只沿用設定，不含紀錄。取消勾選會全部變成 0。')}
-   ${chk('id="roA"', false, '折舊資產與分期', `${(A.assets || []).length} 項資產、${(A.inst || []).length} 項分期`)}
-   ${chk('id="roF"', false, `${y} 年底餘額當作期初`, `家庭基金 ${yen(last.hhBal)} · Liang 個人預算 ${yen(last.psBal)} · Pu 個人預算 ${yen(last.qpsBal)} · Pu 應付累計 ${yen(last.puCum)}。不勾選就從 0 開始，等於兩人在年底前已經結清。`)}
+   ${chk('id="roA"', true, '折舊資產與分期', `不勾選的話，還在折舊的高價品也會刪除，之後就不再扣折舊。${(A.assets || []).length} 項資產、${(A.inst || []).length} 項分期`)}
+   ${chk('id="roP"', true, 'Pu 還沒還清的錢', `Pu 應付累計 ${yen(last.puCum)}。不勾選就從 0 開始，等於兩人在年底前已經結清。`)}
+   ${chk('id="roF"', false, `${y} 年底餘額當作期初`, `家庭基金 ${yen(last.hhBal)} · Liang 個人預算 ${yen(last.psBal)} · Pu 個人預算 ${yen(last.qpsBal)}。不勾選就從 0 開始。`)}
    <div id="rsSum" class="panel" style="margin-top:16px"></div>
    <p class="note">存款現金流（兩人的帳戶與全部快照）、分類、幣別、同步設定不變。Google Drive 上的收據照片不會刪除。執行前請確認另一台裝置也已更新並同步。</p>
    <p class="note neg" id="rsWhy"></p>
    <div class="toolbar" style="justify-content:flex-end"><button class="btn ghost" data-close>關閉</button><button class="btn" id="rsBak">1. 下載完整備份</button><button class="btn pri" id="rsGo">2. 執行重置</button></div>`, b => {
     const keep = () => new Set([...b.querySelectorAll('[data-rp]:checked')].map(e => e.dataset.rp));
-    const opts = () => ({ budget: b.querySelector('#roB').checked, assets: b.querySelector('#roA').checked, bal: b.querySelector('#roF').checked });
+    const opts = () => ({ budget: b.querySelector('#roB').checked, assets: b.querySelector('#roA').checked, bal: b.querySelector('#roF').checked, pu: b.querySelector('#roP').checked });
     const upd = () => { const k = keep(); const kn = all.filter(t => t.pj && k.has(t.pj)).length; const lose = ps.filter(x => !k.has(x.p.id) && x.p.type === 'r' && x.open > HALF());
       b.querySelector('#rsSum').innerHTML = `會刪除 ${y} 年底以前的 <b>${all.length - kn}</b> 筆紀錄和 <b>${ps.length - k.size}</b> 個專案，保留 <b>${kn}</b> 筆專案紀錄和 <b>${k.size}</b> 個專案。${lose.length ? `<br><span class="neg">注意：要刪除的專案裡還有未銷的報帳：${lose.map(x => `${esc(x.p.name)} ${yen(x.open)}`).join('、')}</span>` : ''}`;
       b.querySelector('#rsWhy').textContent = early ? `${RST_FROM.replace('-', '/')}/01 起才能執行，現在只能預覽和下載備份。` : why || (saved ? '' : '先下載備份，才能執行。');
@@ -2676,7 +2744,7 @@ function applyReset(keep, opt) {
 }
 
 // ================= service worker =================
-const APP_VERSION = 'kk-v56';
+const APP_VERSION = 'kk-v58';
 function setupSW() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
   // 新版 service worker 一裝好就接手（舊版只重新載入，新 worker 會一直卡在等待，app 就停在舊版）
